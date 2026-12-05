@@ -1,0 +1,4 @@
+numpy>=1.26
+polars>=1.0
+psutil>=5.9
+# Keep the worker CUDA torch; measured CPU versions are recorded in CHECKS.json.

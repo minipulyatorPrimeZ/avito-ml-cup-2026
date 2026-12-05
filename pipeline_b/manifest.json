@@ -1,0 +1,584 @@
+{
+ "name": "pipeline_b",
+ "what": "Конвейер B второго участника команды: сборка Efresh_S989 из готовых предиктов и итоговые WZP-смеси с eq_kd7 (уровень 1 — из предиктов)",
+ "made": "2026-12-04 23:01",
+ "env_vars": {
+  "AVITO_ART_B": "artifacts_b — копия artifacts_outside_git/artifacts_b (inputs/, reference/)",
+  "AVITO_RUNS": "runs — папки запусков; члены eq_kd7 = runs/<имя>/submission.parquet",
+  "AVITO_DATA": "data — competition (необязательно: только сверка ключей с sample_submission)",
+  "AVITO_TMP": "tmp — сюда check_rebuild.py пишет пересборку (check_rebuild_b/)"
+ },
+ "verified_env": {
+  "bytes_efresh_s989_e_s989": "Python 3.13, Polars 2.1.0, NumPy 2.2.6, SciPy 1.16.3, PyArrow 22.0.0",
+  "bytes_mix_ab": "Python 3.13, Polars 1.40.1, NumPy 2.2.6, SciPy 1.16.3",
+  "bytes_eq_kd7": "PyArrow 25.0.1"
+ },
+ "hash_note": "sha256 — байты parquet (зависят от писателя: поле created_by и группы строк); content_sha256 — sha256 байтов feed_id int32 LE + item_id int32 LE + score float32 LE по возрастанию (feed_id, item_id), от писателя не зависит",
+ "inputs": [
+  {
+   "name": "S989",
+   "role": "база Efresh_S989: 0.84·HWZRP(№8) + 0.16·HWZRP(ученик me16dedup s989, trainonly) -> уникальные ранги",
+   "env": "AVITO_ART_B",
+   "path": "inputs/FD_me16dedup_S989_wzrp_sym_tr_a16_4aeadd35.parquet",
+   "sha256": "4aeadd35e85bdf60ecc261e88dd958ecc914349a19c38091b5b12233434a87ee",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 24,
+   "content_sha256": "8a96b86b0bb0c14c83599cd86356b64cd9b5fbceaa330ad523ec101c18c87ffb",
+   "origin": "avito_handoff.zip (sha256 cc6342f707ba314d2b4cedfa27e9b2f057f677d3016da78576475f17991212e4) -> avito_handoff/artifacts/subs/"
+  },
+  {
+   "name": "M_H3_D7w100",
+   "role": "M — смесь для холодных лент: WZP-смесь 9 моделей, обученных только на train",
+   "env": "AVITO_ART_B",
+   "path": "inputs/FD_H3_D7w100_e7f394c0.parquet",
+   "sha256": "e7f394c004a83ae705cd52819b0d6f03e413c2da840ff164ce4d14c2fa0c6ff4",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 20,
+   "content_sha256": "8c5f509729dc246099ba6345987863dec53a7ed054c907b00d8635e1f7c6ecec",
+   "origin": "avito_handoff.zip (sha256 cc6342f707ba314d2b4cedfa27e9b2f057f677d3016da78576475f17991212e4) -> avito_handoff/artifacts/subs/"
+  },
+  {
+   "name": "base_test",
+   "role": "ключи test, cold (товар ни разу не кандидат в train), cold_frac, day (дата МСК) — для маршрута",
+   "env": "AVITO_ART_B",
+   "path": "inputs/base_test.parquet",
+   "sha256": "a75eddaa1fa38185382ec1f2e6f96debfb406736980d2ddef92d0dbbd83cc8a6",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 20,
+   "origin": "avito_handoff.zip (sha256 cc6342f707ba314d2b4cedfa27e9b2f057f677d3016da78576475f17991212e4) -> avito_handoff/artifacts/bank_work/"
+  },
+  {
+   "name": "base_val",
+   "role": "item_id и day val — только для «товар уже встречался в более ранний день» (метки val не читаются)",
+   "env": "AVITO_ART_B",
+   "path": "inputs/base_val.parquet",
+   "sha256": "6f6390f8efdb839d55a292e445cd9ea6fe62da0b13938bcdfdbd27870c9376a8",
+   "rows": 1389971,
+   "feeds": 14423,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 11,
+   "origin": "avito_handoff.zip (sha256 cc6342f707ba314d2b4cedfa27e9b2f057f677d3016da78576475f17991212e4) -> avito_handoff/artifacts/bank_work/"
+  },
+  {
+   "name": "nn_hz_lead_kd_e12_s93",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_e12_s93/submission.parquet",
+   "sha256": "3d9387cbc18eacbbb2eada0e8aaf7e79224b2f47dd21aa30b9e057af7273387d",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "9972b344bccb2a754a7bdc44c0177f5b99fa4d2c2c4965a000e010635fbcb0d8",
+   "origin": "runs/nn_hz_lead_kd_e12_s93/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_e12_s93/"
+  },
+  {
+   "name": "nn_hz_lead_kd_e10_s94",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_e10_s94/submission.parquet",
+   "sha256": "a5e9fd746e9189ab923624df266460b19b08ae15ec1a4af99a52a4638a40aa83",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "ce600491b2b48980730cffca2618d06d9d8e70cb87de2181b3011bcd31ac142d",
+   "origin": "runs/nn_hz_lead_kd_e10_s94/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_e10_s94/"
+  },
+  {
+   "name": "nn_hz_lead_kd_all_e10_s95",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_all_e10_s95/submission.parquet",
+   "sha256": "ee3563ed910e832da4ee81442e17ad4c235654dc2cb411ba063e2de262613c3b",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "330a3df6774e12a9e70a12ff5b1e1d6b5253456424545b3bedbe3a5af65c075b",
+   "origin": "runs/nn_hz_lead_kd_all_e10_s95/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_all_e10_s95/"
+  },
+  {
+   "name": "nn_hz_lead_kd_e10_s96",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_e10_s96/submission.parquet",
+   "sha256": "baaf7bfbc479621bf0d8e9afb3031d377ff8cab6fe5d1b7725eee5e81b96ddfb",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "c2420eb2526d91d270bf7f7dd1cacb09e8cc8907c9a22d41222f41ef58193e05",
+   "origin": "runs/nn_hz_lead_kd_e10_s96/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_e10_s96/"
+  },
+  {
+   "name": "nn_hz_lead_kd_all_e10_s97",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_all_e10_s97/submission.parquet",
+   "sha256": "872d4aec36ff2c247977fdcc9cb32bd2f994be6a071337fa9af6e12b107e0955",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "9be5d46694cff2cfb61da823bfd3025eb4ef0d88de03c0c769358b1f9d85f56a",
+   "origin": "runs/nn_hz_lead_kd_all_e10_s97/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_all_e10_s97/"
+  },
+  {
+   "name": "nn_hz_lead_kd_b4_e10_s98",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_b4_e10_s98/submission.parquet",
+   "sha256": "1457a6a3fcfa6b118966474116d138ff431ae4ea0ffcc8bf541b2af2d770454c",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "2c7c110ca590c365a709e58c992c27e6b1f778105ca5914532b7be04f146d377",
+   "origin": "runs/nn_hz_lead_kd_b4_e10_s98/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_b4_e10_s98/"
+  },
+  {
+   "name": "nn_hz_lead_kd_all_e10_s99",
+   "role": "член eq_kd7 (ученик hz + f5 + KD)",
+   "env": "AVITO_RUNS",
+   "path": "nn_hz_lead_kd_all_e10_s99/submission.parquet",
+   "sha256": "005467459e5cac941c32b31e3efde638103ad92ccd6fc65bfa73fd20c0e769cd",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "9ad59e55855be28058a14a7b818440108f191c82ba66a6b1d2a4cbe97a5fcc14",
+   "origin": "runs/nn_hz_lead_kd_all_e10_s99/ второго участника; копия из avito_ours_handoff.zip (sha256 baf4d7e2a1059e4ed3891f820f211948ba83ec71702672cf0251a8e9f507ae2a) -> avito_ours/artifacts/members/nn_hz_lead_kd_all_e10_s99/"
+  }
+ ],
+ "ancestors_not_inputs": [
+  {
+   "name": "№8",
+   "file": "FD_cand8_p2b_cap50_mf75_s981out_20_40_2831d51d.parquet",
+   "sha256": "2831d51d9c970e0d4dcd06c497144edc39f1bea6432d5e2ffa63be0a0d084252",
+   "note": "стек B (≈25 членов + каналы g, g146, tab_gen2_hist); в S989 входит его сырой float64-скор до экспорта в ранги, не этот файл, поэтому из файла №8 S989 побитно не собрать — это уровень 2"
+  },
+  {
+   "name": "ученик me16dedup s989 (trainonly, test)",
+   "note": "второй вход S989 (вес 0.16); в пакете уровня 1 его нет — уровень 2"
+  }
+ ],
+ "outputs": [
+  {
+   "name": "efresh_s989",
+   "role": "итог конвейера B, половина смеси",
+   "step": "pipeline_b/build/build_efresh.py",
+   "path": "efresh_s989/submission.parquet",
+   "sha256": "631008fbeaba2ab7ef3a47a817754df644825be0d2e2b0822fb358c87c0a2f79",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 20,
+   "content_sha256": "6cb9e7d5c90806f83e9fe11c1d23e9a8df0701a158a24c2070420611f210520e",
+   "writer_env": "polars 2.1.0, 20 групп строк",
+   "reference": "FD_Efresh_cold50_m40_S989_631008fb.parquet"
+  },
+  {
+   "name": "e_s989",
+   "role": "справочно: тот же рецепт с маршрутом cold50; в итоговые файлы не входит",
+   "step": "pipeline_b/build/build_efresh.py --e-abs-out",
+   "path": "e_s989/submission.parquet",
+   "sha256": "d14143c4f9ada697f7176fe0b32dc53d1cae8164fb53a9e3c4595235473abb31",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars (python) version 2.1.0 (build 7f902bd3ffd27ff82d14278a09a295ff2f7aed92)",
+   "row_groups": 20,
+   "content_sha256": "ce45151e78e911a3bb2d8b743472426a2a1df4e25e48fe38ea05287f826625b0",
+   "writer_env": "polars 2.1.0, 20 групп строк",
+   "reference": "FD_E_cold50_m40_S989_d14143c4.parquet"
+  },
+  {
+   "name": "eq_kd7",
+   "role": "половина смеси: равный z-бленд 7 учеников (blend_eq.py)",
+   "step": "final/build_final.py",
+   "path": "final_ab/eq_kd7/submission.parquet",
+   "sha256": "c0747649dfcb2e4ae5949eac3f17be21ee3eafba212556f733a7fd222c0bde32",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "parquet-cpp-arrow version 25.0.1",
+   "row_groups": 3,
+   "content_sha256": "1224d3ac95e0b57ee773e7f15efb07137761b3bd2b5b6e7ab6b06367a727ee16",
+   "writer_env": "pyarrow 25.0.1",
+   "reference": "eq_kd7_submission_c0747649.parquet"
+  },
+  {
+   "name": "mix_ab_w50",
+   "role": "основная смесь 0.5·WZP(B) + 0.5·WZP(eq_kd7)",
+   "step": "final/build_final.py",
+   "path": "final_ab/mix_ab_w50/submission.parquet",
+   "sha256": "a800449eb25950fd4407258a28d04ffbbde73efc476788db20f4ec1e4da31fab",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars",
+   "row_groups": 24,
+   "content_sha256": "0c0aeaab0c65d0ea61077403a4850532532bb05e809aac889893d2e10f586e73",
+   "writer_env": "polars 1.40.1, 24 группы строк",
+   "reference": "FD_MERGE_M_REPRO_wzp50_Efresh631_kd7_a800449e.parquet"
+  },
+  {
+   "name": "mix_ab_w70",
+   "role": "подстраховка 0.7·WZP(B) + 0.3·WZP(eq_kd7)",
+   "step": "final/build_final.py",
+   "path": "final_ab/mix_ab_w70/submission.parquet",
+   "sha256": "4eeee70933e0d65af554226030693dfdfd859dab9d830db9af489ef39dd62fa1",
+   "rows": 2904806,
+   "feeds": 28595,
+   "writer": "Polars",
+   "row_groups": 24,
+   "content_sha256": "1ab9d825a8a8ab05f909fb6d03d1246e57b8f29a903def8ea892c36a57ba7e47",
+   "writer_env": "polars 1.40.1, 24 группы строк",
+   "reference": "FD_MERGE_H30_wzp70_Efresh631_30_kd7_4eeee709.parquet"
+  }
+ ],
+ "release_and_probe_inputs": [
+  {
+   "path": "probe21/lastval.parquet",
+   "sha256": "1c3ef12c841ccbfbb5933b6047d2084325b46a04f9c1ea74679c7c81a6511284"
+  },
+  {
+   "path": "probe21/test.parquet",
+   "sha256": "1174cd853edd4c19ed00286995d061304e1839b56b76b61382061361e806f4e5"
+  },
+  {
+   "path": "release/lastval_mask.parquet",
+   "sha256": "9ad0c5eec035560a6e5fbf4e7771d8d8ad350167428e0daba89b8f193ff23ca8"
+  },
+  {
+   "path": "release/split_manifest_val_a2.parquet",
+   "sha256": "ee60de35ee1d22b11dea0adf71aa87f27010c71833713f7ec5cde4f0096ed146"
+  }
+ ],
+ "member_blend_inputs": [
+  {
+   "name": "ds70_tr",
+   "path": "artifacts_b/level2_test/ds70_tr.parquet",
+   "sha256": "e13503c310bf3c0134213047e3fe031cd90624880f802872e41ff9e709d592d2",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-dualstream-s970/nn_hvz_full_ds_w128_s970_trainonly_test.npy",
+   "origin_sha256": "b8da7097a58af081838ac3127bbf0befe0bd1c1c5c7c5e9ee792ad1ce0c41b21",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "ds71_tr",
+   "path": "artifacts_b/level2_test/ds71_tr.parquet",
+   "sha256": "913d03aa3f5dabea2ed4e0e128214bab7aa48507cd962de63bb1b1cf8fdece62",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-dualstream-s971/nn_hvz_full_ds_w128_s971_trainonly_test.npy",
+   "origin_sha256": "db4944241967666e7158aeaf515543bcf8c05d9b6b6d2f25d8f7d86dd683a2b0",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "ds72_tr",
+   "path": "artifacts_b/level2_test/ds72_tr.parquet",
+   "sha256": "fdcba3d55bf4ba2da56d5d5788cc8e5aa8a99304701527759dd729c51e0b29db",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-dualstream-s972/nn_hvz_full_ds_w128_s972_trainonly_test.npy",
+   "origin_sha256": "808460f5bb52a45de4d982927d0f0e38c9aec576b3bfd3478820416c233dc9e2",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "ds73_tr",
+   "path": "artifacts_b/level2_test/ds73_tr.parquet",
+   "sha256": "7f5d42e287d707efdc99144ed4b0018cd2b6b0393a115da07da99c05eabebd46",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-dualstream-s973/nn_hvz_full_ds_w128_s973_trainonly_test.npy",
+   "origin_sha256": "2df5bfef391395fc90a0e42623b208d014d1b29bd6414a7de86ccc871e934641",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "v2_tr",
+   "path": "artifacts_b/level2_test/v2_tr.parquet",
+   "sha256": "53989f674b978d0cd375ecab41c22641537cc5d3379a878bbbc92a3fbf240ba9",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-ds-v2-ovn-s990/nn_hvz_full_ds_w128_s990_trainonly_test.npy",
+   "origin_sha256": "d1615b39012a7580681e0e81591647c7ec9ad08798670ee430d68edb9c6e88b7",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "pl80_tr",
+   "path": "artifacts_b/level2_test/pl80_tr.parquet",
+   "sha256": "b0313da4e927e037788ed22917830aa481270170240cdd0c2175ba089d51e9e4",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-student-ds-plds-s980/nn_hvz_student_full_ds_w192_s980_plds_trainonly_test.npy",
+   "origin_sha256": "f91790c1bfb3745125fd55269d2251c2405c260c9e8755a3b7cfb1f98073fef3",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "pl81_tr",
+   "path": "artifacts_b/level2_test/pl81_tr.parquet",
+   "sha256": "c0a4c05a98112c234e1cb37fd18480bb9c783f7eff8c2b99c41080cfd5b36af1",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-student-ds-plds-s981/nn_hvz_student_full_ds_w192_s981_plds_trainonly_test.npy",
+   "origin_sha256": "43e80d801ed8d6f3539f2b88ce26f19ad31c5d84b49c46079cb77dd72e2f2614",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "ds4s_tr",
+   "path": "artifacts_b/level2_test/ds4s_tr.parquet",
+   "sha256": "3cc4253d74eaa6b56ca10b84fd12847ed62167e7d5f01cb949ec1cff3461775e",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-student-ds-ds4-s980/nn_hvz_student_full_ds_w192_s980_ds4_trainonly_test.npy",
+   "origin_sha256": "be4f284b54f848f6e45f9890ffb3ff6803b72d994112f548f2d08764149cfa86",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "sc_tr",
+   "path": "artifacts_b/level2_test/sc_tr.parquet",
+   "sha256": "2534dcca687d32faa1acc4c32d31271becf83ea966a4eaaf003525520bb5cac7",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-full-ds-v2-ovn-softclone-s991/nn_hvz_full_ds_w128_s991_trainonly_test.npy",
+   "origin_sha256": "9ea66cebd0b7dd8a0f2780bc7952298c75ab1e1ee7f7817554fa4975f45c60e5",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "nof13",
+   "path": "artifacts_b/level2_test/nof13.parquet",
+   "sha256": "a247c3fab69b36718c36f155eeea82cef09fec8ddd8f8828b999938abd9977ed",
+   "origin": "experiments/night_review_20261128/aged_val/inputs/members7/colab-base-nof13-s955/nn_hvz_nof13_noenc_w128_s955_trainonly_test.npy",
+   "origin_sha256": "06cd3526a2429eaad4bb23f6bbf3e7cfee3b165b2632aaebc563c1c788cf2575",
+   "alignment": "Keyed with aged_val/pool/data/rowinfo_test.parquet in native row order, then sorted"
+  },
+  {
+   "name": "ds70_out",
+   "path": "artifacts_b/level2_test/ds70_out.parquet",
+   "sha256": "d9e91da8496ccbfc25add23c5cf576b432ba7212526d97e7f9881abe3f2e405f",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/dualstream-s970/hvz_full_ds_w128_s970__outerft__test.parquet"
+  },
+  {
+   "name": "ds71_out",
+   "path": "artifacts_b/level2_test/ds71_out.parquet",
+   "sha256": "2cea158742759299bc1d86f7bfca77cd92e4a3e6ebd4aba60ca3e51ac29499b9",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/dualstream-s971/hvz_full_ds_w128_s971__outerft__test.parquet"
+  },
+  {
+   "name": "ds72_out",
+   "path": "artifacts_b/level2_test/ds72_out.parquet",
+   "sha256": "4364570659d44efdb30def65edace413cc95b63688dd58751b495e3b13d92257",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/dualstream-s972/hvz_full_ds_w128_s972__outerft__test.parquet"
+  },
+  {
+   "name": "ds73_out",
+   "path": "artifacts_b/level2_test/ds73_out.parquet",
+   "sha256": "2e26ed7ca49403f8e59ca530a1d3acf9aaf46c3c6028acf21fa0e1e30e8c9a60",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/dualstream-s973/hvz_full_ds_w128_s973__outerft__test.parquet"
+  },
+  {
+   "name": "s973_out",
+   "path": "artifacts_b/level2_test/s973_out.parquet",
+   "sha256": "3665063b1324163c41a8a0951432e5f49f856af3fc8ba61ff31343c87a770b1a",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/full-s973/hvz_full_w128_s973__outerft__test.parquet"
+  },
+  {
+   "name": "v2_out",
+   "path": "artifacts_b/level2_test/v2_out.parquet",
+   "sha256": "4bdaabb7e396ce2e6dab677836acd526706bed5a2451e7ab46d15b7590a010e6",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/ds-v2-ovn-s990/hvz_full_ds_w128_s990__outerft__test.parquet"
+  },
+  {
+   "name": "s981_t_out",
+   "path": "artifacts_b/level2_test/s981_t_out.parquet",
+   "sha256": "bac550ac5aa873e7e2d1e984b8dbb8d84d3a1a2a8151df7ba8b3c1b874c05632",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/s981/hvz_student_full_w192_s981_teacher__outerft__test.parquet"
+  },
+  {
+   "name": "pl80_out",
+   "path": "artifacts_b/level2_test/pl80_out.parquet",
+   "sha256": "47ec20adb6e3ca4eb05c4abd83c54d1c04e51e3d6a27f4e44c04c4c96db8419b",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/student-ds-plds-s980/hvz_student_full_ds_w192_s980_plds__outerft__test.parquet"
+  },
+  {
+   "name": "pl81_out",
+   "path": "artifacts_b/level2_test/pl81_out.parquet",
+   "sha256": "896a68ae445576084a5f67b216cb81455b09923656162e4bdd9f3360dabba6f3",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/student-ds-plds-s981/hvz_student_full_ds_w192_s981_plds__outerft__test.parquet"
+  },
+  {
+   "name": "ds4s_out",
+   "path": "artifacts_b/level2_test/ds4s_out.parquet",
+   "sha256": "6c9719c7e605c9faa43f38349fa2ba495f650a172745bf173b3c8ef4d6d4ee36",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/student-ds-ds4-s980/hvz_student_full_ds_w192_s980_ds4__outerft__test.parquet"
+  },
+  {
+   "name": "sc_out",
+   "path": "artifacts_b/level2_test/sc_out.parquet",
+   "sha256": "ffaaf241c635296c61df23ad02bd8a1dc8a875d78a3395db2f59cf0584984b5c",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/ds-v2-ovn-softclone-s991/hvz_full_ds_w128_s991__outerft__test.parquet"
+  },
+  {
+   "name": "s981v2_out",
+   "path": "artifacts_b/level2_test/s981v2_out.parquet",
+   "sha256": "5c1e0a7f0970be638606001f4be4c42b1f34d0daca94db72d24ed7fc0b01e195",
+   "origin": "experiments/night_review_20261128/cold_branch/data/ft_test/student-ds-v2sc-plds8-s981/hvz_student_full_ds_w192_s981_v2scplds8__outerft__test.parquet"
+  },
+  {
+   "name": "g146",
+   "path": "artifacts_b/level2_test/g146.parquet",
+   "sha256": "8f7395cf676c9f3f599a62a4f015f26f7db396e254fc5271226da2bcfc65bf57",
+   "origin": "t56arch_x01x02x03_k1s7_test.parquet",
+   "origin_sha256": "8f7395cf676c9f3f599a62a4f015f26f7db396e254fc5271226da2bcfc65bf57"
+  },
+  {
+   "name": "tab_hist",
+   "path": "artifacts_b/level2_test/tab_hist.parquet",
+   "sha256": "22a62e15d116a85957dc5e091e7db985dc38d7617cd77a7e5b037ac9b7fb6284",
+   "origin": "tab_gen2_hist_v100_s42__trainonly__test.parquet",
+   "origin_sha256": "22a62e15d116a85957dc5e091e7db985dc38d7617cd77a7e5b037ac9b7fb6284"
+  },
+  {
+   "name": "s989_member",
+   "path": "artifacts_b/level2_test/s989_member.parquet",
+   "sha256": "9a40c44843801058508f2b4ef37c1d2778bebd9b59414128458431e4720cbfee",
+   "origin": "hvz_student_full_ds_w192_s989_v2scplds8me16__trainonly__test.parquet",
+   "origin_sha256": "9a40c44843801058508f2b4ef37c1d2778bebd9b59414128458431e4720cbfee"
+  },
+  {
+   "name": "h3_1",
+   "path": "artifacts_b/level2_test/hvz_full_ds_w192_ht_sc025_et510_s991__trainonly__test.parquet",
+   "sha256": "0faf39100043267130280624e269fe536ec2bd1e317a8cc4a83e11c255294fa0",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_full_ds_w192_ht_sc025_et510_s991__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_2",
+   "path": "artifacts_b/level2_test/hvz_student_full_ds_w192_s985_v2scplds8pm48__trainonly__test.parquet",
+   "sha256": "a3efc2f3174c58a3300e06c4f8fb41d2d16b88c73fef58b8e5092ced5aabaaa2",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_student_full_ds_w192_s985_v2scplds8pm48__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_3",
+   "path": "artifacts_b/level2_test/hvz_student_full_ds_w192_s986_v2scplds8pm48f1d30__trainonly__test.parquet",
+   "sha256": "66cd1118cf5d9b283198a687b243c6c7848d5f6b07adde2119ac777ca5a27f03",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_student_full_ds_w192_s986_v2scplds8pm48f1d30__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_4",
+   "path": "artifacts_b/level2_test/hvz_student_full_ds_w192_s996_v2scplds8deltanetv2__trainonly__test.parquet",
+   "sha256": "49446a4fcf990bd47aa3161909feb7ae0ca00fa7975571490304f14886a1b5e1",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_student_full_ds_w192_s996_v2scplds8deltanetv2__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_5",
+   "path": "artifacts_b/level2_test/hvz_student_full_ds_w192_s997_v2scplds8pfv3k48v2__trainonly__test.parquet",
+   "sha256": "0d81d7a01771df46197b0a9e6a4e5d02d659389323a425e59b19c433c2688d5a",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_student_full_ds_w192_s997_v2scplds8pfv3k48v2__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_6",
+   "path": "artifacts_b/level2_test/hvz_full_ds_w128_s998__trainonly__test.parquet",
+   "sha256": "4ab004397fecca667bcdffd1251943b2adf39f27440ece5cadfddb981a223758",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_full_ds_w128_s998__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_7",
+   "path": "artifacts_b/level2_test/hvz_full_ds_w128_s992__trainonly__test.parquet",
+   "sha256": "c0231be130aa934b335a2b7aeb4cdc0a0b9116f5f809e98a1c55f9c2cb64c1ba",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_full_ds_w128_s992__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_8",
+   "path": "artifacts_b/level2_test/hvz_student_full_ds_w192_s981_plds_g146__trainonly__test.parquet",
+   "sha256": "01d3414297e9400471fa06117ad0fce57b40a432bf57499f869d73c77619e25f",
+   "origin": "experiments/ops/es989_repro/m_h3_test/hvz_student_full_ds_w192_s981_plds_g146__trainonly__test.parquet"
+  },
+  {
+   "name": "h3_9",
+   "path": "artifacts_b/level2_test/tab_gen2_v4_s42__trainonly__test.parquet",
+   "sha256": "e1072a3ed90beacb69738a67d4c99f66693192ba6ae1da733223c48e92183c26",
+   "origin": "experiments/ops/es989_repro/m_h3_test/tab_gen2_v4_s42__trainonly__test.parquet"
+  },
+  {
+   "name": "f1",
+   "path": "artifacts_b/level2_test/f1.parquet",
+   "sha256": "17ce38cd5457336772500c96a9557648a6e92bacee6e58de4c26af1096def890",
+   "origin": "competition/test/impressions/*.parquet, f1 cast to Float32"
+  }
+ ],
+ "member_blend_outputs": [
+  {
+   "name": "candidate8",
+   "reference": "artifacts_b/reference/FD_cand8_p2b_cap50_mf75_s981out_20_40_2831d51d.parquet",
+   "sha256": "2831d51d9c970e0d4dcd06c497144edc39f1bea6432d5e2ffa63be0a0d084252",
+   "row_group_sizes": [
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145227
+   ]
+  },
+  {
+   "name": "s989",
+   "reference": "artifacts_b/inputs/FD_me16dedup_S989_wzrp_sym_tr_a16_4aeadd35.parquet",
+   "sha256": "4aeadd35e85bdf60ecc261e88dd958ecc914349a19c38091b5b12233434a87ee",
+   "row_group_sizes": [
+    121034,
+    121034,
+    121034,
+    121034,
+    121033,
+    121033,
+    121034,
+    121034,
+    121034,
+    121034,
+    121033,
+    121033,
+    121034,
+    121034,
+    121034,
+    121034,
+    121033,
+    121033,
+    121034,
+    121034,
+    121033,
+    121033,
+    121033,
+    121033
+   ]
+  },
+  {
+   "name": "h3",
+   "reference": "artifacts_b/inputs/FD_H3_D7w100_e7f394c0.parquet",
+   "sha256": "e7f394c004a83ae705cd52819b0d6f03e413c2da840ff164ce4d14c2fa0c6ff4",
+   "row_group_sizes": [
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145241,
+    145227
+   ]
+  }
+ ]
+}

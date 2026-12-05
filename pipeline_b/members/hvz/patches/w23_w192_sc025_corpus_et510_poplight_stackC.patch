@@ -1,0 +1,2793 @@
+diff --git a/avito_ranker/data/loader.py b/avito_ranker/data/loader.py
+index 6096d79..1898cd7 100644
+--- a/avito_ranker/data/loader.py
++++ b/avito_ranker/data/loader.py
+@@ -28,6 +28,7 @@ import torch
+ from torch import Tensor
+ 
+ from avito_ranker.data.flatten import has_flat, read_feeds, read_flat, read_item_embeddings
++from avito_ranker.features.names import CORPUS_HISTORY_ASOF_FILES
+ from avito_ranker.features.store import load_input
+ from avito_ranker.model.batch import Batch, unit_length
+ from avito_ranker.model.config import MAX_HISTORY, load_recipe
+@@ -253,14 +254,34 @@ def plan_batches(feed_sizes: np.ndarray, feed_ids: np.ndarray, max_candidates: i
+ 
+ 
+ def _inputs_on_device(split: str, view: InputView, device: torch.device) -> Tensor:
+-    """The view's inputs after their fixed scaling, float16 ``[n_candidates, n_inputs]``.
+-
+-    Columns are moved to the device one at a time: the float32 matrix of the
+-    train split (246.7M rows x 34) would need 33 GB of host memory.
+-    """
+-    columns = [torch.from_numpy(column.scale(load_input(split, column.file, mmap=False))).to(device, torch.float16)
+-               for column in view.columns]
+-    return torch.stack(columns, 1)
++    """Load the view from one corpus snapshot and fill its float16 tensor by column."""
++    generation = None
++    corpus_paths = {}
++    if any(column.file in CORPUS_HISTORY_ASOF_FILES for column in view.columns):
++        from avito_ranker.features.corpus_history_asof import ensure_corpus_history_asof
++
++        generation = ensure_corpus_history_asof(splits=(split,))[split]
++        corpus_paths = generation.paths
++
++    inputs = None
++    for index, column in enumerate(view.columns):
++        if column.file in corpus_paths:
++            raw = np.load(corpus_paths[column.file])
++        else:
++            raw = load_input(split, column.file, mmap=False)
++        values = column.scale(raw)
++        del raw
++        if inputs is None:
++            inputs = torch.empty((len(values), view.n_inputs), dtype=torch.float16, device=device)
++        if values.shape != (inputs.shape[0],):
++            raise ValueError(f"{split}/{column.file}: expected {inputs.shape[0]} candidate values, got {values.shape}")
++        inputs[:, index].copy_(torch.from_numpy(values))
++        del values
++    if generation is not None:
++        generation.check_unchanged()
++    if inputs is None:
++        raise ValueError("cannot load an empty input view")
++    return inputs
+ 
+ 
+ def load_split(split: str, view: InputView | str, device: str | torch.device = "cuda",
+diff --git a/avito_ranker/features/corpus_history_asof.py b/avito_ranker/features/corpus_history_asof.py
+new file mode 100644
+index 0000000..24364f7
+--- /dev/null
++++ b/avito_ranker/features/corpus_history_asof.py
+@@ -0,0 +1,1286 @@
++"""Candidate counts from earlier UTC days of train history.
++
++Each train day uses strictly earlier train days and scales its counts by
++the ratio of total to eligible train feeds. The earliest day has zero counts.
++Validation and test follow train and use all its history at unit scale.
++Category and item counts both exclude the target user's eligible snapshots
++when the user ID is positive. Item counts use positive item IDs only.
++"""
++from __future__ import annotations
++
++import argparse
++import errno
++import hashlib
++import json
++import os
++import shutil
++import stat
++import time
++import uuid
++from collections.abc import Callable, Iterator, Sequence
++from contextlib import ExitStack, contextmanager
++from dataclasses import dataclass
++from pathlib import Path
++from tempfile import NamedTemporaryFile, TemporaryDirectory
++
++import numba as nb
++import numpy as np
++import pyarrow as pa
++import pyarrow.parquet as pq
++
++from avito_ranker.data.flatten import N_CATEGORIES, SPLITS
++from avito_ranker.features.names import CORPUS_HISTORY_ASOF_FILES
++from avito_ranker.paths import path
++
++CHUNK = 4_000_000
++MAX_DIRECT_ITEM_BYTES = 512 * 1024**2
++CORPUS_HISTORY_ASOF_VERSION = "corpus_history_asof.v2.strict_past_utc_self_excl_item_and_cat"
++CURRENT = "corpus_history_asof_current.json"
++GENERATIONS = "_corpus_asof_gens"
++HISTORY_FILES = ("hist_item_id", "hist_category_id", "hist_event_type")
++CANDIDATE_FILES = ("cand_fidx", "cand_item_id", "cand_category_id")
++FEED_COLUMNS = ("feed_id", "user_id", "timestamp", "M", "cand_off")
++HASH_BYTES = 4 * 1024**2
++MIN_UTC_SECONDS = -2_208_988_800  # 1900-01-01 UTC
++MAX_UTC_SECONDS = 4_102_444_800   # 2100-01-01 UTC (exclusive)
++
++
++def _chunks(start: int, stop: int) -> Iterator[tuple[int, int]]:
++    for left in range(start, stop, CHUNK):
++        yield left, min(left + CHUNK, stop)
++
++
++def _window(array: np.memmap, start: int, stop: int, mode: str = "r") -> np.memmap:
++    # Keep only the current slice mapped during the large flat-array scans.
++    return np.memmap(array.filename, dtype=array.dtype, mode=mode, shape=(stop - start,),
++                     offset=array.offset + start * array.itemsize)
++
++
++@nb.njit
++def _train_links(users, days, sizes, order):
++    """Link same-user feeds to earlier days, skipping empty source snapshots."""
++    first = np.full(len(users), -1, np.int64)
++    prev = np.full(len(users), -1, np.int64)
++    needed = np.zeros(len(users), np.bool_)
++    left = np.int64(0)
++    while left < len(order):
++        user = users[order[left]]
++        right = left + 1
++        while right < len(order) and users[order[right]] == user:
++            right += 1
++        day = days[order[left]]
++        last_day = days[order[right - 1]]
++        if user > 0 and day < last_day:
++            latest = past = np.int64(-1)
++            for i in range(left, right):
++                feed = order[i]
++                if days[feed] != day:
++                    day = days[feed]
++                    past = latest
++                first[feed] = past
++                if day < last_day and sizes[feed] > 0:
++                    needed[feed] = True
++                    prev[feed] = latest
++                    latest = feed
++        left = right
++    return first, prev, needed
++
++
++@nb.njit
++def _eval_links(users, eval_users, sizes):
++    """Index only nonempty train snapshots belonging to the requested split's users."""
++    last = np.full(len(eval_users), -1, np.int64)
++    prev = np.full(len(users), -1, np.int64)
++    needed = np.zeros(len(users), np.bool_)
++    for feed in range(len(users)):
++        user = users[feed]
++        if user > 0 and sizes[feed] > 0:
++            pos = np.searchsorted(eval_users, user)
++            if pos < len(eval_users) and eval_users[pos] == user:
++                needed[feed] = True
++                prev[feed] = last[pos]
++                last[pos] = feed
++    return last, prev, needed
++
++
++@nb.njit(inline="always")
++def _event_bucket(event):
++    if 1 <= event <= 4:
++        return np.int64(event)
++    return np.int64(5) if event >= 5 else np.int64(0)
++
++
++@nb.njit(parallel=True)
++def _category_counts(categories, types):
++    grain = np.int64(65_536)
++    blocks = (len(types) + grain - 1) // grain
++    partial = np.zeros((blocks, 6, N_CATEGORIES), np.int64)
++    for block in nb.prange(blocks):
++        rows = partial[block]
++        start = np.int64(block) * grain
++        for row in range(start, min(start + grain, len(types))):
++            cat = np.int64(categories[row])
++            if 0 <= cat < N_CATEGORIES:
++                rows[0, cat] += 1
++                bucket = _event_bucket(types[row])
++                if bucket:
++                    rows[bucket, cat] += 1
++    return partial.sum(axis=0)
++
++
++@dataclass
++class _Own:
++    first: np.ndarray
++    prev: np.ndarray
++    offsets: np.ndarray
++    item_offsets: np.ndarray
++    items: np.ndarray
++    categories: np.ndarray
++    buckets: np.ndarray
++
++
++@nb.njit
++def _copy_snapshots(src_items, src_cats, src_types, starts, sizes, offsets, items, item_sizes, cats, buckets):
++    item_stop = np.int64(0)
++    for i in range(len(starts)):
++        item_start = item_stop
++        for j in range(sizes[i]):
++            src = starts[i] + j
++            dst = offsets[i] + j
++            cat = np.int64(src_cats[src])
++            bucket = _event_bucket(src_types[src])
++            cats[dst] = np.int8(cat if 0 <= cat < N_CATEGORIES else -1)
++            buckets[dst] = np.int8(bucket)
++            if bucket == 5 and src_items[src] > 0:
++                items[item_stop] = src_items[src]
++                item_stop += 1
++        item_sizes[i] = item_stop - item_start
++    return item_stop
++
++
++def _own_index(split: str, corpus: _Corpus, users: np.ndarray) -> _Own:
++    if split == "train":
++        order = np.argsort(corpus.users, kind="stable")
++        first, prev, needed = _train_links(corpus.users, corpus.feed_day, corpus.hist_sizes, order)
++    else:
++        positive = users > 0
++        eval_users, inverse = np.unique(users[positive], return_inverse=True)
++        first = np.full(len(users), -1, np.int64)
++        last, prev, needed = _eval_links(corpus.users, eval_users, corpus.hist_sizes)
++        first[positive] = last[inverse]
++
++    sources = np.flatnonzero(needed)
++    starts = corpus.hist_offsets[sources]
++    sources = sources[np.argsort(starts, kind="stable")]
++    # Compact the links and keep -1 as a sentinel for targets with no own sources.
++    index = np.full(len(prev) + 1, -1, np.int64)
++    index[sources] = np.arange(len(sources), dtype=np.int64)
++    first = index[first]
++    prev = index[prev[sources]]
++    del index, needed
++    starts = corpus.hist_offsets[sources]
++    sizes = corpus.hist_sizes[sources]
++    offsets = np.r_[0, np.cumsum(sizes, dtype=np.int64)]
++    item_parts = []
++    item_sizes = np.empty(len(starts), np.int64)
++    cats = np.empty(offsets[-1], np.int8)
++    buckets = np.empty(offsets[-1], np.int8)
++    left = 0
++    while left < len(starts):
++        start = starts[left]
++        right = np.searchsorted(starts, start + CHUNK)
++        stop = int(np.max(starts[left:right] + sizes[left:right]))
++        # Only the item channel needs IDs, and only for event types >= 5.
++        packed = np.empty(offsets[right] - offsets[left], corpus.hist_items.dtype)
++        with ExitStack() as windows:
++            mapped = [windows.enter_context(_mapped_window(array, start, stop))
++                      for array in corpus.history]
++            n_items = _copy_snapshots(*mapped, starts[left:right] - start, sizes[left:right],
++                                      offsets[left:right], packed, item_sizes[left:right], cats, buckets)
++        if n_items:
++            item_parts.append(packed[:n_items].copy())
++        left = right
++    items = np.concatenate(item_parts) if item_parts else np.empty(0, corpus.hist_items.dtype)
++    item_offsets = np.r_[0, np.cumsum(item_sizes, dtype=np.int64)]
++    return _Own(first, prev, offsets, item_offsets, items, cats, buckets)
++
++
++def _item_index(item_days: list[tuple[np.ndarray, np.ndarray]], history_rows: int):
++    """Allocate one running table and compress the per-day coordinates once."""
++    size = max((int(ids[-1]) + 1 for ids, _ in item_days if len(ids)), default=0)
++    dtype = np.dtype(np.int32 if history_rows <= np.iinfo(np.int32).max else np.int64)
++    if size * dtype.itemsize <= MAX_DIRECT_ITEM_BYTES:
++        return np.zeros(size, dtype), np.empty(0, np.int64), item_days
++    keys = np.unique(np.concatenate([ids for ids, _ in item_days]))
++    coordinate_dtype = np.int32 if len(keys) <= np.iinfo(np.int32).max else np.int64
++    positions = [(np.searchsorted(keys, ids).astype(coordinate_dtype, copy=False), counts)
++                 for ids, counts in item_days]
++    return np.zeros(len(keys), dtype), keys, positions
++
++
++@nb.njit(inline="always")
++def _item_count(item, counts, keys):
++    if item <= 0:
++        return np.int64(0)
++    if len(keys):
++        idx = np.searchsorted(keys, item)
++        if idx < len(keys) and keys[idx] == item:
++            return np.int64(counts[idx])
++    elif 0 <= item < len(counts):
++        return np.int64(counts[item])
++    return np.int64(0)
++
++
++@nb.njit
++def _gather_own(categories, items, out, left, right, cat_counts, item_counts, keys, scale,
++                source, prev, offsets, item_offsets, own_items, own_categories, own_buckets):
++    own_cat = np.zeros((6, N_CATEGORIES), np.int64)
++    # The dictionary is bounded by the number of distinct candidate items.
++    own_item = nb.typed.Dict.empty(nb.types.int64, nb.types.int64)
++    for row in range(left, right):
++        if items[row] > 0:
++            own_item[np.int64(items[row])] = np.int64(0)
++    while source >= 0:
++        for i in range(offsets[source], offsets[source + 1]):
++            cat = np.int64(own_categories[i])
++            bucket = np.int64(own_buckets[i])
++            if cat >= 0:
++                own_cat[0, cat] += np.int64(1)
++                if bucket:
++                    own_cat[bucket, cat] += np.int64(1)
++        for i in range(item_offsets[source], item_offsets[source + 1]):
++            item = np.int64(own_items[i])
++            count = own_item.get(item, np.int64(-1))
++            if count >= 0:
++                own_item[item] = count + np.int64(1)
++        source = prev[source]
++    for row in range(left, right):
++        cat = np.int64(categories[row])
++        for col in range(6):
++            count = np.int64(0)
++            if 0 <= cat < N_CATEGORIES:
++                count = max(np.int64(0), cat_counts[col, cat] - np.int64(own_cat[col, cat]))
++            out[col][row] = np.float32(count * scale)
++        item = np.int64(items[row])
++        count = max(np.int64(0), _item_count(item, item_counts, keys) - own_item.get(item, np.int64(0)))
++        out[6][row] = np.float32(count * scale)
++
++
++@nb.njit(inline="always")
++def _feed_boundary(fidx, row):
++    if 0 < row < len(fidx) and fidx[row - 1] == fidx[row]:
++        return np.searchsorted(fidx, fidx[row])
++    return row
++
++
++@nb.njit(parallel=True)
++def _gather(categories, items, fidx, out, cat_counts, item_counts, keys, scale,
++            first, prev, offsets, item_offsets, own_items, own_categories, own_buckets):
++    grain = np.int64(8_192)
++    for block in nb.prange((len(fidx) + grain - 1) // grain):
++        row = _feed_boundary(fidx, np.int64(block) * grain)
++        stop = _feed_boundary(fidx, min((np.int64(block) + 1) * grain, len(fidx)))
++        while row < stop:
++            feed = fidx[row]
++            end = row + 1
++            while end < stop and fidx[end] == feed:
++                end += 1
++            source = first[feed]
++            if source >= 0:
++                _gather_own(categories, items, out, row, end, cat_counts, item_counts, keys, scale,
++                            source, prev, offsets, item_offsets, own_items, own_categories, own_buckets)
++            else:
++                for cand in range(row, end):
++                    cat = np.int64(categories[cand])
++                    for col in range(6):
++                        count = cat_counts[col, cat] if 0 <= cat < N_CATEGORIES else np.int64(0)
++                        out[col][cand] = np.float32(count * scale)
++                    out[6][cand] = np.float32(_item_count(np.int64(items[cand]), item_counts, keys) * scale)
++            row = end
++
++
++def _candidate_chunks(fidx: np.ndarray, start: int, stop: int) -> Iterator[tuple[int, int]]:
++    # Keep each feed in one chunk and one worker so its own chain is walked once.
++    while start < stop:
++        end = min(start + CHUNK, stop)
++        if end < stop and fidx[end - 1] == fidx[end]:
++            end = int(np.searchsorted(fidx, fidx[end], side="right"))
++        yield start, end
++        start = end
++
++
++@contextmanager
++def _mapped_array(file: Path):
++    array = np.load(file, mmap_mode="r", allow_pickle=False)
++    try:
++        yield array
++    finally:
++        array._mmap.close()
++
++
++@contextmanager
++def _mapped_window(array: np.memmap, start: int, stop: int, mode: str = "r"):
++    window = _window(array, start, stop, mode)
++    try:
++        yield window
++    finally:
++        try:
++            if mode != "r":
++                window.flush()
++        finally:
++            window._mmap.close()
++
++
++def _utc_days(values: np.ndarray, label: str) -> np.ndarray:
++    if values.dtype.kind == "M":
++        unit, step = np.datetime_data(values.dtype)
++        units = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
++        if unit not in units or step != 1 or np.any(np.isnat(values)):
++            raise ValueError(f"{label}: expected non-null datetime64[s/ms/us/ns]")
++        seconds = values.view(np.int64) // units[unit]
++    elif values.dtype.kind in "iu":
++        seconds = values
++    else:
++        raise ValueError(f"{label}: expected integer Unix seconds or an explicit datetime unit")
++    if np.any(seconds < MIN_UTC_SECONDS) or np.any(seconds >= MAX_UTC_SECONDS):
++        raise ValueError(f"{label}: timestamp outside the supported Unix seconds range (1900-2099 UTC)")
++    return seconds.astype(np.int64, copy=False) // 86_400
++
++
++def _feed_columns(columns, schema):
++    return (*columns, "fidx") if "fidx" in schema.names else columns
++
++
++def _feed_values(col, label: str) -> np.ndarray:
++    if col.null_count:
++        raise ValueError(f"{label}: null values are not allowed")
++    if label.endswith("/timestamp") and pa.types.is_timestamp(col.type):
++        # Arrow's physical epoch ticks are UTC, including for timezone-aware timestamps.
++        return col.view(pa.int64()).to_numpy().view(f"datetime64[{col.type.unit}]")
++    if not pa.types.is_integer(col.type):
++        raise ValueError(f"{label}: expected an integer column")
++    values = col.to_numpy()
++    if values.dtype == np.uint64 and np.any(values > np.iinfo(np.int64).max):
++        raise ValueError(f"{label}: value exceeds the signed int64 range")
++    return values
++
++
++def _hash_label(digest, value) -> None:
++    encoded = json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode("ascii")
++    digest.update(len(encoded).to_bytes(8, "little"))
++    digest.update(encoded)
++
++
++def _feed_batches(parquet, file: Path, columns):
++    start = 0
++    for batch in parquet.iter_batches(batch_size=65_536, columns=list(columns), use_threads=False):
++        values = {name: _feed_values(batch.column(batch.schema.get_field_index(name)), f"{file}/{name}") for name in columns}
++        days = _utc_days(values["timestamp"], f"{file}/timestamp")
++        stop = start + len(days)
++        if "fidx" in values and not np.array_equal(values["fidx"], np.arange(start, stop)):
++            raise ValueError(f"{file}: fidx must match consecutive feed rows")
++        if np.any(values["user_id"] < 0):
++            raise ValueError(f"{file}: user_id must be non-negative")
++        yield start, stop, values, days
++        start = stop
++
++
++@dataclass(frozen=True)
++class _FeedInfo:
++    n_feeds: int
++    min_utc_day: int | None
++    max_utc_day: int | None
++
++
++def _hash_feeds(file: Path, columns, digest) -> _FeedInfo:
++    with pq.ParquetFile(file) as parquet:
++        schema = parquet.schema_arrow
++        selected = _feed_columns(columns, schema)
++        hashes = {name: hashlib.sha256() for name in selected}
++        size = parquet.metadata.num_rows
++        for name in selected:
++            dtype = schema.field(name).type
++            if not (pa.types.is_integer(dtype) or name == "timestamp" and pa.types.is_timestamp(dtype)):
++                raise ValueError(f"{file}/{name}: expected an integer or, for timestamp, an explicit datetime")
++        low = high = None
++        candidate_stop = 0
++        for _, _, values, days in _feed_batches(parquet, file, selected):
++            sizes = values["M"].astype(np.int64, copy=False)
++            ends = candidate_stop + np.cumsum(sizes, dtype=np.int64)
++            if (np.any(sizes < 0) or np.any(ends < candidate_stop)
++                    or not np.array_equal(values["cand_off"], ends - sizes)):
++                raise ValueError(f"{file}: cand_off and M must match the flat candidate layout")
++            candidate_stop = int(ends[-1])
++            batch_low, batch_high = int(days.min()), int(days.max())
++            low = batch_low if low is None else min(low, batch_low)
++            high = batch_high if high is None else max(high, batch_high)
++            for name, array in values.items():
++                # Hash physical ticks or integer values in canonical byte order.
++                hashes[name].update(array.astype(array.dtype.newbyteorder("<"), copy=False).view(np.uint8))
++        for name in selected:
++            _hash_label(digest, (name, str(schema.field(name).type), (size,), hashes[name].hexdigest()))
++    return _FeedInfo(size, low, high)
++
++
++def _flat_array(array: np.ndarray, file: Path) -> None:
++    if (array.ndim != 1 or array.dtype.kind not in "iu" or not array.dtype.isnative
++            or array.dtype == np.uint64):
++        raise ValueError(f"{file}: expected a 1-D native integer array representable as signed int64")
++
++
++def _hash_flat(file: Path, digest) -> int:
++    with _mapped_array(file) as array:
++        _flat_array(array, file)
++        _hash_label(digest, (file.name, array.dtype.str, array.shape))
++        step = HASH_BYTES // array.itemsize
++        for left in range(0, len(array), step):
++            with _mapped_window(array, left, min(left + step, len(array))) as chunk:
++                if file.stem == "hist_event_type" and (chunk.min() < 1 or chunk.max() > 10):
++                    raise ValueError(f"{file}: event_type must be in 1..10")
++                digest.update(chunk.view(np.uint8))
++        return len(array)
++
++
++def _stamp(file: Path) -> tuple[int, ...]:
++    info = file.stat()
++    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
++
++
++def _assert_stamps(stamps: dict[Path, tuple[int, ...]], description: str) -> None:
++    if any(_stamp(file) != stamp for file, stamp in stamps.items()):
++        raise RuntimeError(f"{description} changed during corpus_asof access")
++
++
++@dataclass(frozen=True)
++class _Source:
++    fingerprint: str
++    train: _FeedInfo
++    target: _FeedInfo
++    candidate_rows: int
++    stamps: dict[Path, tuple[int, ...]]
++
++    @property
++    def strict_past(self) -> bool:
++        return (self.train.max_utc_day is None or self.target.min_utc_day is None
++                or self.target.min_utc_day > self.train.max_utc_day)
++
++    def manifest_fields(self):
++        return {
++            "source_fingerprint": self.fingerprint,
++            "train_n_feeds": self.train.n_feeds,
++            "train_min_utc_day": self.train.min_utc_day,
++            "train_max_utc_day": self.train.max_utc_day,
++            "split_min_utc_day": self.target.min_utc_day,
++            "split_max_utc_day": self.target.max_utc_day,
++        }
++
++
++def _source_bindings(splits, flat_dir: Path) -> dict[str, _Source]:
++    train = flat_dir / "train"
++    train_feeds = train / "feeds.parquet"
++    history = [train / f"{name}.npy" for name in HISTORY_FILES]
++    stamps = {file: _stamp(file) for file in (train_feeds, *history)}
++    common = hashlib.sha256()
++    _hash_label(common, CORPUS_HISTORY_ASOF_VERSION)
++    train_info = _hash_feeds(train_feeds, (*FEED_COLUMNS, "H", "hist_off"), common)
++    for file in history:
++        _hash_flat(file, common)
++
++    sources = {}
++    for split in splits:
++        target = flat_dir / split
++        feeds = target / "feeds.parquet"
++        candidates = [target / f"{name}.npy" for name in CANDIDATE_FILES]
++        split_stamps = {**{file: _stamp(file) for file in (feeds, *candidates)}, **stamps}
++        digest = common.copy()
++        _hash_label(digest, split)
++        target_info = train_info if split == "train" else _hash_feeds(feeds, FEED_COLUMNS, digest)
++        lengths = [_hash_flat(file, digest) for file in candidates]
++        if len(set(lengths)) != 1:
++            raise ValueError(f"{split}: candidate arrays have different lengths")
++        sources[split] = _Source(digest.hexdigest(), train_info, target_info, lengths[0], split_stamps)
++    for source in sources.values():
++        _assert_stamps(source.stamps, "Flat source files")
++    return sources
++
++
++def corpus_source_fingerprint(split: str, *, flat_dir: Path | None = None) -> str:
++    """Hash the version, projected feed metadata and candidate-aligned source arrays."""
++    if split not in SPLITS:
++        raise ValueError(f"unknown corpus_asof split {split!r}")
++    return _source_bindings((split,), flat_dir or path("data.flat"))[split].fingerprint
++
++
++@dataclass
++class _FeedLayout:
++    days: np.ndarray
++    users: np.ndarray
++    cand_sizes: np.ndarray
++    cand_offsets: np.ndarray
++    hist_sizes: np.ndarray | None
++    hist_offsets: np.ndarray | None
++
++
++def _layout(file: Path, train: bool) -> _FeedLayout:
++    fields = ("user_id", "timestamp", "M", "cand_off")
++    if train:
++        fields += ("H", "hist_off")
++    # feed_id is part of the schema check in _source_bindings.
++    with pq.ParquetFile(file) as parquet:
++        columns = _feed_columns(fields, parquet.schema_arrow)
++        size = parquet.metadata.num_rows
++        layout = {name: np.empty(size, np.int64) for name in fields}
++        for left, right, values, days in _feed_batches(parquet, file, columns):
++            for name in fields:
++                layout[name][left:right] = days if name == "timestamp" else values[name]
++    return _FeedLayout(layout["timestamp"], layout["user_id"], layout["M"], layout["cand_off"],
++                       layout.get("H"), layout.get("hist_off"))
++
++
++def _validate_candidates(split: str, feeds: _FeedLayout, candidates: tuple[np.memmap, ...]) -> None:
++    fidx, items, cats = candidates
++    if len(fidx) != len(items) or len(fidx) != len(cats):
++        raise ValueError(f"{split}: candidate arrays have different lengths")
++    sizes = feeds.cand_sizes
++    if np.any(sizes < 0) or np.any(sizes > len(fidx)):
++        raise ValueError(f"{split}: invalid candidate count M")
++    ends = np.cumsum(sizes, dtype=np.int64)
++    if (ends.size and (ends[-1] != len(fidx) or np.any(ends < 0))
++            or not ends.size and len(fidx)
++            or not np.array_equal(feeds.cand_offsets, ends - sizes)):
++        raise ValueError(f"{split}: cand_off and M must match the flat candidate layout")
++    for left in range(0, len(fidx), HASH_BYTES // 8):
++        right = min(left + HASH_BYTES // 8, len(fidx))
++        first = np.searchsorted(ends, left, side="right")
++        last = np.searchsorted(ends, right - 1, side="right") + 1
++        starts = feeds.cand_offsets[first:last]
++        lengths = np.minimum(ends[first:last], right) - np.maximum(starts, left)
++        expected = np.repeat(np.arange(first, last, dtype=np.int64), lengths)
++        with _mapped_window(fidx, left, right) as chunk:
++            if not np.array_equal(chunk, expected):
++                raise ValueError(f"{split}: cand_fidx must match consecutive candidate runs from M and cand_off")
++
++
++def _validate_history(feeds: _FeedLayout, history: tuple[np.memmap, ...]) -> None:
++    items, categories, types = history
++    if len(items) != len(categories) or len(items) != len(types):
++        raise ValueError("train: history arrays have different lengths")
++    starts, sizes = feeds.hist_offsets, feeds.hist_sizes
++    if (np.any(starts < 0) or np.any(starts > len(items)) or np.any(sizes < 0)
++            or np.any(sizes > len(items) - starts)):
++        raise ValueError("train: hist_off and H exceed the flat history arrays")
++    expected_starts = np.cumsum(sizes, dtype=np.int64) - sizes
++    if (len(starts) and not np.array_equal(starts, expected_starts)) or int(sizes.sum()) != len(items):
++        raise ValueError("train: hist_off and H must be packed consecutive spans covering the flat history arrays")
++    if np.any(feeds.days[1:] < feeds.days[:-1]):
++        raise ValueError("train: feeds must be in chronological UTC day order")
++
++
++def _history_runs(starts, sizes):
++    """Coalesce contiguous snapshots, retaining exact H when offsets contain gaps."""
++    if not len(starts):
++        return
++    ends = starts + sizes
++    breaks = np.r_[0, np.flatnonzero(starts[1:] != ends[:-1]) + 1, len(starts)]
++    for left, right in zip(breaks[:-1], breaks[1:]):
++        yield int(starts[left]), int(ends[right - 1])
++
++
++@dataclass
++class _Corpus:
++    days: np.ndarray
++    day_first_feed: np.ndarray
++    feeds_per_day: np.ndarray
++    feeds: _FeedLayout
++    categories: np.ndarray
++    item_days: list[tuple[np.ndarray, np.ndarray]]
++    history: tuple[np.memmap, ...]
++
++    @property
++    def users(self):
++        return self.feeds.users
++
++    @property
++    def feed_day(self):
++        return self.feeds.days
++
++    @property
++    def hist_offsets(self):
++        return self.feeds.hist_offsets
++
++    @property
++    def hist_sizes(self):
++        return self.feeds.hist_sizes
++
++    @property
++    def hist_items(self):
++        return self.history[0]
++
++
++def _source_tables(feeds: _FeedLayout, history: tuple[np.memmap, ...]) -> _Corpus:
++    days, first, per_day = np.unique(feeds.days, return_index=True, return_counts=True)
++    categories = np.zeros((len(days), 6, N_CATEGORIES), np.int64)
++    item_days = []
++    for day, (start, stop) in enumerate(zip(first, np.r_[first[1:], len(feeds.days)])):
++        item_parts = []
++        for row_start, row_stop in _history_runs(feeds.hist_offsets[start:stop], feeds.hist_sizes[start:stop]):
++            for left, right in _chunks(row_start, row_stop):
++                with ExitStack() as windows:
++                    items, cats, events = [windows.enter_context(_mapped_window(arr, left, right)) for arr in history]
++                    categories[day] += _category_counts(cats, events)
++                    item_parts.append(items[(events >= 5) & (items > 0)])
++        if item_parts:
++            ids, counts = np.unique(np.concatenate(item_parts), return_counts=True)
++            dtype = np.int32 if counts.max(initial=0) <= np.iinfo(np.int32).max else np.int64
++            item_days.append((ids, counts.astype(dtype, copy=False)))
++        else:
++            item_days.append((np.empty(0, history[0].dtype), np.empty(0, np.int32)))
++    return _Corpus(days, first, per_day, feeds, categories, item_days, history)
++
++
++def _write_split(split: str, feeds: _FeedLayout, candidates: tuple[np.memmap, ...],
++                 corpus: _Corpus, item_index, directory: Path) -> dict[str, Path]:
++    fidx, items, categories = candidates
++    train = split == "train"
++    day_starts = feeds.cand_offsets[corpus.day_first_feed] if train else [0]
++    boundaries = np.r_[day_starts, len(fidx)]
++    staged = {name: directory / f"{name}.npy" for name in CORPUS_HISTORY_ASOF_FILES}
++    with ExitStack() as maps:
++        outputs = []
++        for file in staged.values():
++            out = np.lib.format.open_memmap(file, mode="w+", dtype=np.float32, shape=(len(items),))
++            maps.callback(out._mmap.close)
++            outputs.append(out)
++        own = _own_index(split, corpus, feeds.users)
++        item_counts, keys, item_days = item_index
++        item_counts.fill(0)
++        cat_counts = np.zeros((6, N_CATEGORIES), np.int64)
++        source_day = eligible_feeds = 0
++        total_feeds = len(corpus.users)
++        for day, (start, stop) in enumerate(zip(boundaries[:-1], boundaries[1:])):
++            past_stop = day if train else len(corpus.days)
++            for source in range(source_day, past_stop):
++                ids, counts = item_days[source]
++                item_counts[ids] += counts
++                cat_counts += corpus.categories[source]
++                eligible_feeds += corpus.feeds_per_day[source]
++            source_day = past_stop
++            # The fixed roster sets the normalization, even on days before a newly appended feed.
++            scale = np.float64(total_feeds / eligible_feeds if eligible_feeds else 0) if train else np.float64(1)
++            for left, right in _candidate_chunks(fidx, start, stop):
++                with ExitStack() as windows:
++                    batch = tuple(windows.enter_context(_mapped_window(out, left, right, "r+")) for out in outputs)
++                    if not scale:
++                        for window in batch:
++                            window.fill(np.float32(0))
++                        continue
++                    cat_win, item_win, fidx_win = [
++                        windows.enter_context(_mapped_window(arr, left, right)) for arr in (categories, items, fidx)
++                    ]
++                    _gather(cat_win, item_win, fidx_win, batch,
++                            cat_counts, item_counts, keys, scale, own.first, own.prev, own.offsets,
++                            own.item_offsets, own.items, own.categories, own.buckets)
++    return staged
++
++
++class CorpusCacheError(RuntimeError):
++    """A published corpus generation is missing, stale or corrupt."""
++
++
++def _valid_sha256(value) -> bool:
++    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
++
++
++def _file_sha256(file: Path) -> str:
++    with file.open("rb") as stream:
++        return hashlib.file_digest(stream, "sha256").hexdigest()
++
++
++@dataclass(frozen=True)
++class _Generation:
++    id: str
++    manifest: dict
++    paths: dict[str, Path]
++    stamps: dict[Path, tuple[int, ...]]
++
++    def check_unchanged(self) -> None:
++        try:
++            _assert_stamps(self.stamps, "Pinned corpus generation or flat source files")
++        except (OSError, RuntimeError) as exc:
++            raise CorpusCacheError(str(exc)) from exc
++
++
++def _generation_header(split: str, folder: Path):
++    pointer = json.loads((folder / CURRENT).read_bytes())
++    gen_id = pointer["generation_id"]
++    if not isinstance(gen_id, str) or uuid.UUID(hex=gen_id).hex != gen_id:
++        raise ValueError("invalid generation ID")
++    if pointer["version"] != CORPUS_HISTORY_ASOF_VERSION or pointer["split"] != split:
++        raise ValueError("wrong pointer version or split")
++    directory = folder / GENERATIONS / gen_id
++    file = directory / "manifest.json"
++    manifest_stamp = _stamp(file)
++    raw_manifest = file.read_bytes()
++    if hashlib.sha256(raw_manifest).hexdigest() != pointer["manifest_sha256"]:
++        raise ValueError("manifest SHA-256 mismatch")
++    manifest = json.loads(raw_manifest)
++    if (manifest["version"] != CORPUS_HISTORY_ASOF_VERSION or manifest["split"] != split
++            or manifest["generation_id"] != gen_id or not _valid_sha256(manifest["source_fingerprint"])
++            or manifest["strict_past_s_lt_d_verified"] is not True):
++        raise ValueError("invalid manifest identity or strict-past verification")
++    files = {name: directory / f"{name}.npy" for name in CORPUS_HISTORY_ASOF_FILES}
++    if set(manifest["outputs"]) != set(files):
++        raise ValueError("manifest must list all seven corpus outputs")
++    stamps = {file: manifest_stamp, **{output: _stamp(output) for output in files.values()}}
++    return gen_id, manifest, files, stamps
++
++
++def _output_metadata(file: Path, rows: int) -> dict:
++    with _mapped_array(file) as array:
++        if array.shape != (rows,) or array.dtype != np.float32:
++            raise ValueError(f"{file.name}: expected float32 shape ({rows},), got {array.dtype} {array.shape}")
++        if array.offset + array.nbytes != file.stat().st_size:
++            raise ValueError(f"{file.name}: unexpected .npy size")
++    return {"sha256": _file_sha256(file), "shape": [rows], "dtype": "float32"}
++
++
++def _verify_outputs(files, expected, rows: int) -> None:
++    for name, file in files.items():
++        if _output_metadata(file, rows) != expected[name]:
++            raise ValueError(f"{file.name}: manifest SHA-256, shape or dtype mismatch")
++
++
++def _resolve(split: str, folder: Path, source: _Source | None = None, *, header=None) -> _Generation:
++    try:
++        gen_id, manifest, files, stamps = header if header is not None else _generation_header(split, folder)
++        if source is None:
++            source = _source_bindings((split,), path("data.flat"))[split]
++        if (any(manifest[key] != value for key, value in source.manifest_fields().items())
++                or split != "train" and not source.strict_past):
++            raise ValueError("stale source fingerprint or UTC day provenance")
++        _verify_outputs(files, manifest["outputs"], source.candidate_rows)
++        generation = _Generation(gen_id, manifest, files, {**stamps, **source.stamps})
++        generation.check_unchanged()
++        return generation
++    except (OSError, EOFError, KeyError, TypeError, ValueError, RuntimeError) as exc:
++        raise CorpusCacheError(f"{split}: invalid published corpus_asof cache in {folder}: {exc}") from exc
++
++
++def resolve_corpus_history_asof_generation(split: str, *, folder: Path | None = None) -> _Generation:
++    """Resolve and validate exactly one immutable generation from the current pointer."""
++    if split not in SPLITS:
++        raise ValueError(f"unknown corpus_asof split {split!r}")
++    return _resolve(split, (folder or path("data.feature_cache")) / split)
++
++
++def resolve_corpus_history_asof_paths(split: str, *, folder: Path | None = None) -> dict[str, Path]:
++    """Resolve all seven paths in the same validated generation in one read."""
++    return resolve_corpus_history_asof_generation(split, folder=folder).paths
++
++
++def _writable_destination(folder: Path) -> None:
++    try:
++        for directory in (folder, folder / GENERATIONS):
++            directory.mkdir(parents=True, exist_ok=True)
++            # The mode check also catches read-only directories when run as root.
++            if (os.name != "nt" and not directory.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
++                    or not os.access(directory, os.W_OK)):
++                raise PermissionError(directory)
++            with NamedTemporaryFile(dir=directory, prefix=".asof-write-check-"):
++                pass
++        for file in (folder / ".corpus_asof.lock", folder / CURRENT):
++            if file.exists() and (file.name != CURRENT or os.name == "nt") and not os.access(file, os.W_OK):
++                raise PermissionError(file)
++    except OSError as exc:
++        raise PermissionError(f"corpus_asof cache destination cannot publish a generation: {folder}") from exc
++
++
++@contextmanager
++def _split_lock(folder: Path):
++    # The lock file persists. Closing the descriptor releases the OS lock on exit or process death.
++    with (folder / ".corpus_asof.lock").open("a+b") as lock:
++        if os.name == "nt":
++            import msvcrt
++
++            while True:
++                try:
++                    lock.seek(0)
++                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
++                    break
++                except OSError as exc:
++                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
++                        raise
++                    time.sleep(0.05)
++        else:
++            import fcntl
++
++            fcntl.flock(lock, fcntl.LOCK_EX)
++        yield
++
++
++def _atomic_json(target: Path, raw: bytes) -> None:
++    temporary = None
++    try:
++        with NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as stream:
++            temporary = Path(stream.name)
++            stream.write(raw)
++            stream.flush()
++            os.fsync(stream.fileno())
++        for attempt in range(100):
++            try:
++                os.replace(temporary, target)
++                break
++            except PermissionError:
++                # On Windows an independent reader may briefly have the old pointer open.
++                if os.name != "nt" or attempt == 99:
++                    raise
++                time.sleep(0.02)
++    finally:
++        if temporary is not None:
++            temporary.unlink(missing_ok=True)
++
++
++def _json_bytes(record: dict, *, indent: int | None = None) -> bytes:
++    return (json.dumps(record, indent=indent, allow_nan=False) + "\n").encode("utf-8")
++
++
++def _publish(split: str, folder: Path, source: _Source, feeds: _FeedLayout, candidates,
++             corpus: _Corpus, item_index) -> _Generation:
++    gen_id = uuid.uuid4().hex
++    directory = folder / GENERATIONS / gen_id
++    stage = directory.with_name(f"{gen_id}.tmp.{os.getpid()}.{uuid.uuid4().hex}")
++    stage.mkdir()
++    try:
++        staged = _write_split(split, feeds, candidates, corpus, item_index, stage)
++        outputs = {name: _output_metadata(file, source.candidate_rows) for name, file in staged.items()}
++        manifest = {
++            "version": CORPUS_HISTORY_ASOF_VERSION,
++            "generation_id": gen_id,
++            "split": split,
++            **source.manifest_fields(),
++            "strict_past_s_lt_d_verified": (bool(np.all(corpus.days[:-1] < corpus.days[1:]))
++                                            if split == "train" else source.strict_past),
++            "outputs": outputs,
++        }
++        raw = _json_bytes(manifest)
++        (stage / "manifest.json").write_bytes(raw)
++        _verify_outputs(staged, outputs, source.candidate_rows)
++        _assert_stamps(source.stamps, "Flat source files")
++        stage.rename(directory)
++        files = {name: directory / file.name for name, file in staged.items()}
++        stamps = {file: _stamp(file) for file in (directory / "manifest.json", *files.values())}
++        _atomic_json(folder / CURRENT, _json_bytes({
++            "version": CORPUS_HISTORY_ASOF_VERSION,
++            "split": split,
++            "generation_id": gen_id,
++            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
++        }))
++        return _Generation(gen_id, manifest, files, {**stamps, **source.stamps})
++    finally:
++        if stage.exists():
++            shutil.rmtree(stage)
++
++
++def _open_flat_arrays(stack: ExitStack, directory: Path, names) -> tuple[np.memmap, ...]:
++    return tuple(stack.enter_context(_mapped_array(directory / f"{name}.npy")) for name in names)
++
++
++def _build_inputs(stack: ExitStack, splits, flat_dir: Path, sources):
++    train_dir = flat_dir / "train"
++    train = _layout(train_dir / "feeds.parquet", train=True)
++    history = _open_flat_arrays(stack, train_dir, HISTORY_FILES)
++    _validate_history(train, history)
++    inputs = {}
++    for split in splits:
++        target_dir = flat_dir / split
++        feeds = train if split == "train" else _layout(target_dir / "feeds.parquet", train=False)
++        candidates = _open_flat_arrays(stack, target_dir, CANDIDATE_FILES)
++        _validate_candidates(split, feeds, candidates)
++        if split != "train" and not sources[split].strict_past:
++            raise ValueError(f"{split}: every target UTC day must be strictly after the last train UTC day")
++        _assert_stamps(sources[split].stamps, "Flat source files")
++        inputs[split] = feeds, candidates
++    return train, history, inputs
++
++
++def build_corpus_history_asof(splits: Sequence[str] = SPLITS, *,
++                              out_dir: Path | None = None, overwrite: bool = False,
++                              log: Callable[[str], None] = print) -> dict[str, _Generation]:
++    """Build or verify the seven-column generation of each requested split."""
++    splits = tuple(dict.fromkeys(splits))
++    if any(split not in SPLITS for split in splits):
++        raise ValueError(f"unknown corpus_asof split in {splits}")
++    if not splits:
++        return {}
++    cache = out_dir if out_dir is not None else path("data.feature_cache")
++    flat_dir = path("data.flat")
++    folders = {split: cache / split for split in splits}
++    writable = set()
++    for split, folder in folders.items():
++        try:
++            if not overwrite:
++                _generation_header(split, folder)
++                continue
++        except (OSError, KeyError, TypeError, ValueError):
++            pass
++        _writable_destination(folder)
++        writable.add(split)
++
++    sources = _source_bindings(splits, flat_dir)
++    ready = {}
++    if not overwrite:
++        for split in splits:
++            try:
++                ready[split] = _resolve(split, folders[split], sources[split])
++            except CorpusCacheError:
++                if split not in writable:
++                    _writable_destination(folders[split])
++
++    pending = {}
++    with ExitStack() as resources:
++        # Consistent order across multi-split invocations prevents lock inversions.
++        for split in sorted(set(splits) - ready.keys()):
++            resources.enter_context(_split_lock(folders[split]))
++            _assert_stamps(sources[split].stamps, "Flat source files")
++            if not overwrite:
++                try:
++                    ready[split] = _resolve(split, folders[split], sources[split])
++                    continue
++                except CorpusCacheError:
++                    pass
++            pending[split] = folders[split]
++        if pending:
++            train, history, inputs = _build_inputs(resources, pending, flat_dir, sources)
++            started = time.perf_counter()
++            log(f"corpus_asof: scanning strictly past train history for {', '.join(pending)}")
++            corpus = _source_tables(train, history)
++            index = _item_index(corpus.item_days, int(train.hist_sizes.sum()))
++            log(f"corpus_asof: indexed {len(corpus.days)} train days in {time.perf_counter() - started:.1f}s")
++            for split, folder in pending.items():
++                ready[split] = _publish(split, folder, sources[split], *inputs[split], corpus, index)
++                log(f"corpus_asof: {split} published generation {ready[split].id}")
++    return ready
++
++
++def ensure_corpus_history_asof(splits: Sequence[str] = SPLITS) -> dict[str, _Generation]:
++    """Return validated snapshots, rebuilding only missing or stale generations."""
++    return build_corpus_history_asof(splits)
++
++
++def _oracle_sample(train: _FeedLayout, target: _FeedLayout, split: str):
++    rng = np.random.default_rng(510)
++    active = (train.users > 0) & (train.hist_sizes > 0)
++    repeat_users, first, counts = np.unique(train.users[active], return_index=True, return_counts=True)
++    earlier_days = train.days[active][first[counts > 1]]
++    repeat_users = repeat_users[counts > 1]
++    repeat_slots = np.searchsorted(repeat_users, target.users)
++    repeat = np.zeros(len(target.users), dtype=bool)
++    valid = repeat_slots < len(repeat_users)
++    slots = repeat_slots[valid]
++    repeat[valid] = ((repeat_users[slots] == target.users[valid])
++                     & (earlier_days[slots] < target.days[valid]))
++    has_candidates = target.cand_sizes > 0
++    groups = {
++        "repeat_history_user": repeat & has_candidates,
++        "anonymous": (target.users == 0) & has_candidates,
++        "first_utc_day": ((target.days == train.days[0]) & has_candidates
++                          if split == "train" and len(train.days) else np.zeros_like(has_candidates)),
++    }
++    selected = []
++    for mask in (*groups.values(), has_candidates):
++        feeds = np.flatnonzero(mask)
++        selected.append(rng.choice(feeds, min(len(feeds), 125), replace=False))
++    sample = np.unique(np.concatenate(selected))
++    return sample, {name: int(mask[sample].sum()) for name, mask in groups.items()}
++
++
++def _oracle_counts(history, starts, sizes, keys):
++    # Reference aggregation uses NumPy histograms over the source rows.
++    cats = np.zeros((6, N_CATEGORIES), dtype=np.int64)
++    items = np.zeros(len(keys), dtype=np.int64)
++    for row_start, row_stop in _history_runs(starts, sizes):
++        for left in range(row_start, row_stop, 1_000_000):
++            right = min(row_stop, left + 1_000_000)
++            with ExitStack() as windows:
++                item, cat, event = [windows.enter_context(_mapped_window(arr, left, right)) for arr in history]
++                valid = (cat >= 0) & (cat < N_CATEGORIES)
++                cat_valid = cat[valid].astype(np.int64, copy=False)
++                event_group = np.minimum(event[valid], 5).astype(np.int64, copy=False)
++                cats[0] += np.bincount(cat_valid, minlength=N_CATEGORIES)
++                cats[1:] += np.bincount((event_group - 1) * N_CATEGORIES + cat_valid,
++                                        minlength=5 * N_CATEGORIES).reshape(5, N_CATEGORIES)
++                if len(keys):
++                    item_eo = item[(event >= 5) & (item > 0)]
++                    slots = np.searchsorted(keys, item_eo)
++                    keep = slots < len(keys)
++                    positions = slots[keep]
++                    hits = positions[keys[positions] == item_eo[keep]]
++                    items += np.bincount(hits, minlength=len(keys))
++    return cats, items
++
++
++def _audit_oracle(split: str, train: _FeedLayout, target: _FeedLayout, history, candidates, columns) -> dict:
++    sample, groups = _oracle_sample(train, target, split)
++    rows_by_feed = {feed: slice(int(target.cand_offsets[feed]),
++                               int(target.cand_offsets[feed] + target.cand_sizes[feed])) for feed in sample}
++    _, cand_items, cand_cats = candidates
++    selected_items = np.concatenate([cand_items[rows] for rows in rows_by_feed.values()]) if len(sample) else []
++    keys = np.unique(np.asarray(selected_items, dtype=cand_items.dtype))
++    keys = keys[keys > 0]
++    # Materialize only sampled target keys. Advance independent reference
++    # histograms up to each date, then recompute each sampled user's eligible contribution.
++    category_counts = np.zeros((6, N_CATEGORIES), np.int64)
++    item_counts = np.zeros(len(keys), np.int64)
++    sample_users = np.unique(target.users[sample])
++    own_feeds = {user: [] for user in sample_users if user > 0}
++    keep = (train.hist_sizes > 0) & (train.users > 0) & np.isin(train.users, sample_users)
++    for feed in np.flatnonzero(keep):
++        own_feeds[train.users[feed]].append(feed)
++    own_feeds = {user: np.asarray(feeds, dtype=np.int64) for user, feeds in own_feeds.items()}
++    cat_error = item_error = 0.0
++    checked_rows = past_feeds = 0
++    for day in np.unique(target.days[sample]):
++        eligible = int(np.searchsorted(train.days, day, side="left"))
++        window = slice(past_feeds, eligible)
++        day_cats, day_items = _oracle_counts(history, train.hist_offsets[window], train.hist_sizes[window], keys)
++        category_counts += day_cats
++        item_counts += day_items
++        past_feeds = eligible
++        scale = (len(train.days) / eligible if eligible else 0.0) if split == "train" else 1.0
++        for feed in sample[target.days[sample] == day]:
++            rows = rows_by_feed[feed]
++            checked_rows += rows.stop - rows.start
++            cats, items = cand_cats[rows], cand_items[rows]
++            valid_cat, valid_item = (cats >= 0) & (cats < N_CATEGORIES), items > 0
++            own = own_feeds.get(target.users[feed])
++            expected_cats = category_counts
++            positives = items[valid_item]
++            expected_items = item_counts[np.searchsorted(keys, positives)]
++            if own is not None:
++                earlier = own[train.days[own] < day]
++                local_keys, inverse = np.unique(positives, return_inverse=True)
++                own_cat, own_item = _oracle_counts(history, train.hist_offsets[earlier],
++                                                   train.hist_sizes[earlier], local_keys)
++                expected_cats = category_counts - own_cat
++                expected_items -= own_item[inverse]
++            expected = np.zeros((7, len(cats)), np.float32)
++            expected[:6, valid_cat] = expected_cats[:, cats[valid_cat]] * scale
++            expected[6, valid_item] = expected_items * scale
++            observed = np.stack([column[rows] for column in columns])
++            if not np.all(np.isfinite(observed)):
++                raise ValueError("nonfinite corpus values in oracle sample")
++            errors = np.abs(expected.astype(np.float64) - observed)
++            cat_error = max(cat_error, float(errors[:6].max(initial=0.0)))
++            item_error = max(item_error, float(errors[6].max(initial=0.0)))
++    return {
++        "seed": 510,
++        "n_sample_feeds": len(sample),
++        "n_sample_rows": checked_rows,
++        "sample_feed_counts": groups,
++        "category_max_abs_diff": cat_error,
++        "item_max_abs_diff": item_error,
++        "max_abs_diff": max(cat_error, item_error),
++        "passed": cat_error == 0.0 and item_error == 0.0,
++    }
++
++
++def _output_diff(published: np.ndarray, fresh: np.ndarray) -> float | None:
++    error = 0.0
++    for left in range(0, len(fresh), HASH_BYTES // 8):
++        rows = slice(left, left + HASH_BYTES // 8)
++        expected, observed = fresh[rows], published[rows]
++        if not np.all(np.isfinite(observed)) or not np.all(np.isfinite(expected)):
++            return None
++        error = max(error, float(np.abs(expected.astype(np.float64) - observed).max(initial=0.0)))
++    return error
++
++
++def _model_counts(values: np.ndarray) -> np.ndarray:
++    transformed = np.empty(len(values), dtype=np.float16)
++    for left, right in _chunks(0, len(values)):
++        chunk = values[left:right].astype(np.float32, copy=False)
++        transformed[left:right] = np.log1p(np.maximum(chunk, 0))
++    return transformed
++
++
++def _within_feed_varies(values: np.ndarray, fidx: np.ndarray) -> float:
++    if not len(values):
++        return 0.0
++    starts = np.r_[0, np.flatnonzero(fidx[1:] != fidx[:-1]) + 1]
++    multi = np.count_nonzero(np.diff(starts, append=len(fidx)) > 1)
++    varies = np.count_nonzero(np.minimum.reduceat(values, starts) != np.maximum.reduceat(values, starts))
++    return varies / multi if multi else 0.0
++
++
++def _rank(values: np.ndarray) -> np.ndarray:
++    _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
++    centers = np.cumsum(counts) - (counts + len(values)) * 0.5
++    return centers[inverse]
++
++
++def _slice_metrics(mask, fidx, category, item, baseline) -> dict:
++    feeds = fidx[mask]
++    eo = item[mask]
++    spearman = variance = None
++    if baseline is not None and len(eo):
++        raw_baseline = baseline[mask]
++        left, right = _rank(eo), _rank(_model_counts(raw_baseline))
++        norm = np.linalg.norm(left) * np.linalg.norm(right)
++        if norm:
++            spearman = float(np.clip(np.dot(left, right) / norm, -1.0, 1.0))
++        # Use exact baseline counts as conditioning groups and model-space EO values.
++        _, group, counts = np.unique(raw_baseline, return_inverse=True, return_counts=True)
++        means = np.bincount(group, weights=eo) / counts
++        variance = float(np.mean((eo - means[group]) ** 2))
++    return {
++        "n_rows": len(eo),
++        "ch_tr_eo_within_feed_varies_rate": _within_feed_varies(category[mask], feeds),
++        "ih_tr_eo_nonzero_rate": float(np.count_nonzero(eo) / len(eo)) if len(eo) else 0.0,
++        "ih_tr_eo_within_feed_varies_rate": _within_feed_varies(eo, feeds),
++        "ih_tr_eo_spearman_vs_baseline": spearman,
++        "ih_tr_eo_residual_variance_given_baseline": variance,
++    }
++
++
++def _never_train_candidate(items: np.memmap, split: str, flat_dir: Path) -> np.ndarray:
++    if split == "train":
++        return np.zeros(len(items), dtype=bool)
++    keys, inverse = np.unique(items, return_inverse=True)
++    seen = np.zeros(len(keys), dtype=bool)
++    file = flat_dir / "train" / "cand_item_id.npy"
++    with _mapped_array(file) as candidates:
++        _flat_array(candidates, file)
++        for left in range(0, len(candidates), HASH_BYTES // 8):
++            with _mapped_window(candidates, left, min(left + HASH_BYTES // 8, len(candidates))) as chunk:
++                matched = np.intersect1d(keys, chunk)
++                seen[np.searchsorted(keys, matched)] = True
++    return ~seen[inverse]
++
++
++def _diagnostics(report, stack: ExitStack, split: str, cache: Path, flat_dir: Path,
++                 candidates, outputs, skip_baseline: bool) -> bool:
++    def read_counts(file: Path):
++        values = stack.enter_context(_mapped_array(file))
++        if values.shape != fidx.shape or not np.all(np.isfinite(values)) or np.any(values < 0):
++            raise ValueError(f"{file}: expected finite non-negative counts with shape {fidx.shape}")
++        return values
++
++    fidx, items, _ = candidates
++    baseline_file = cache / "it_hist_all_luo.npy"
++    baseline = None
++    if not skip_baseline and baseline_file.is_file():
++        baseline = read_counts(baseline_file)
++    report["baseline_status"] = "skipped" if skip_baseline else "missing" if baseline is None else "present"
++    if report["baseline_status"] == "missing":
++        report["error"] = f"Missing baseline {baseline_file}. Use --skip-baseline to audit without it."
++
++    exposure = cache / "xp_imp_c50.npy"
++    if split != "train" and exposure.is_file():
++        never = read_counts(exposure) == 0
++        report["candidate_mask_source"] = "xp_imp_c50"
++    else:
++        never = _never_train_candidate(items, split, flat_dir)
++        report["candidate_mask_source"] = "train/cand_item_id.npy"
++    slices = {"never_train_candidate": never, "seen_train_candidate": ~never}
++    if baseline is not None:
++        slices.update(history_count_zero=baseline == 0, history_count_positive=baseline > 0)
++
++    category_eo = _model_counts(outputs[5])
++    item_eo = _model_counts(outputs[6])
++    report["slices"] = {name: _slice_metrics(mask, fidx, category_eo, item_eo, baseline)
++                        for name, mask in slices.items()}
++    report["columns"] = {}
++    for name, output in zip(CORPUS_HISTORY_ASOF_FILES, outputs):
++        values = _model_counts(output)
++        report["columns"][name] = {
++            "nonzero_share_all": float(np.count_nonzero(values) / len(values)) if len(values) else 0.0,
++            "mean_log1p_all": float(values.mean(dtype=np.float64)) if len(values) else 0.0,
++            "feeds_nonconstant_share": _within_feed_varies(values, fidx),
++        }
++    return report["baseline_status"] != "missing"
++
++
++def audit_corpus_history_asof(split: str, *, rebuild_only: bool = False, skip_baseline: bool = False) -> dict:
++    """Verify the published generation against a fresh rebuild and a sampled NumPy oracle."""
++    if split not in SPLITS:
++        raise ValueError(f"unknown corpus_asof split {split!r}")
++    cache = path("data.feature_cache") / split
++    flat_dir = path("data.flat")
++    report = {
++        "split": split,
++        "mode": "rebuild_only" if rebuild_only else "release",
++        "passed": False,
++        "generation_id": None,
++        "source_fingerprint": None,
++        "published_cache_verified": None if rebuild_only else False,
++    }
++    try:
++        header = None if rebuild_only else _generation_header(split, cache)
++        if header is not None:
++            report["generation_id"] = header[0]
++        sources = _source_bindings((split,), flat_dir)
++        source = sources[split]
++        report["source_fingerprint"] = source.fingerprint
++        provenance = source.manifest_fields()
++        provenance["split_strictly_after_train"] = None if split == "train" else source.strict_past
++        report["provenance"] = provenance
++        published = None if rebuild_only else _resolve(split, cache, source, header=header)
++        report["published_cache_verified"] = published is not None if not rebuild_only else None
++        with TemporaryDirectory(prefix="corpus_asof-audit-") as tmp, ExitStack() as stack:
++            train, history, inputs = _build_inputs(stack, (split,), flat_dir, sources)
++            target, candidates = inputs[split]
++            corpus = _source_tables(train, history)
++            index = _item_index(corpus.item_days, int(train.hist_sizes.sum()))
++            staged = _write_split(split, target, candidates, corpus, index, Path(tmp))
++            del index, corpus
++            fresh = [stack.enter_context(_mapped_array(file)) for file in staged.values()]
++            observed = fresh
++            if published is not None:
++                observed = [stack.enter_context(_mapped_array(file)) for file in published.paths.values()]
++                diffs = {name: _output_diff(actual, expected) for name, actual, expected
++                         in zip(CORPUS_HISTORY_ASOF_FILES, observed, fresh)}
++                report["rebuild_comparison"] = {
++                    "columns_max_abs_diff": diffs,
++                    "max_abs_diff": max(diffs.values()) if all(value is not None for value in diffs.values()) else None,
++                    "passed": all(value == 0.0 for value in diffs.values()),
++                }
++            oracle = _audit_oracle(split, train, target, history, candidates, observed)
++            report["oracle"] = oracle
++            provenance.update(
++                train_days_count=int(len(np.unique(train.days))),
++                past_only_strict_lt=bool((split == "train" or source.strict_past) and oracle["passed"]),
++                self_user_excluded_cat=oracle["category_max_abs_diff"] == 0.0,
++                self_user_excluded_item=oracle["item_max_abs_diff"] == 0.0,
++                val_test_history_read=any(file.parent.name in ("val", "test") and file.stem in HISTORY_FILES
++                                          for file in source.stamps),
++            )
++            baseline_ok = _diagnostics(report, stack, split, cache, flat_dir, candidates, observed, skip_baseline)
++            _assert_stamps(source.stamps, "Flat source files")
++            if published is not None:
++                published.check_unchanged()
++            report["passed"] = (baseline_ok and provenance["past_only_strict_lt"]
++                                and (rebuild_only or report["rebuild_comparison"]["passed"]))
++    except (OSError, EOFError, KeyError, TypeError, ValueError, RuntimeError) as exc:
++        report["error"] = f"{type(exc).__name__}: {exc}"
++    return report
++
++
++def _main(argv: Sequence[str] | None = None) -> None:
++    parser = argparse.ArgumentParser(description="Audit the published causal corpus history generation.")
++    parser.add_argument("--audit-split", choices=SPLITS, required=True)
++    parser.add_argument("--out-report", type=Path)
++    parser.add_argument("--rebuild-only", action="store_true", help="audit a temporary rebuild without the published cache")
++    parser.add_argument("--skip-baseline", action="store_true", help="omit history-count slices and baseline correlations")
++    args = parser.parse_args(argv)
++    report = audit_corpus_history_asof(args.audit_split, rebuild_only=args.rebuild_only, skip_baseline=args.skip_baseline)
++    raw = _json_bytes(report, indent=2)
++    if args.out_report is not None:
++        args.out_report.parent.mkdir(parents=True, exist_ok=True)
++        _atomic_json(args.out_report, raw)
++    print(raw.decode("utf-8"), end="")
++    if not report["passed"]:
++        raise SystemExit(1)
++
++
++if __name__ == "__main__":
++    _main()
+diff --git a/avito_ranker/features/names.py b/avito_ranker/features/names.py
+index 19684e1..61d3115 100644
+--- a/avito_ranker/features/names.py
++++ b/avito_ranker/features/names.py
+@@ -27,6 +27,9 @@ RANKER_INPUTS = POPULARITY_INPUTS + FEED_CONTEXT_INPUTS + ENCODER_INPUTS
+ # The one array the popularity-light view reads in place of POPULARITY_INPUTS.
+ EXPOSURE_INPUT = "xp_imp_c50"
+ 
++# UTC day-blocked counts built from train history snapshots.
++CORPUS_HISTORY_ASOF_FILES = ("ch_tr_n", "ch_tr_e1", "ch_tr_e2", "ch_tr_e3", "ch_tr_e4", "ch_tr_eo", "ih_tr_eo")
++
+ # The 42 arrays of the fine-tune stage, val and test only, in the column order of the fine-tune MLP.
+ FINETUNE_EXTRAS = (
+     "centrality",
+diff --git a/avito_ranker/features/store.py b/avito_ranker/features/store.py
+index 37523da..4c582c0 100644
+--- a/avito_ranker/features/store.py
++++ b/avito_ranker/features/store.py
+@@ -4,18 +4,20 @@ Every input is one float32 array per split, aligned with the flat candidate
+ arrays of that split (``cand_item_id.npy`` and its siblings). The ranker reads
+ them from the folder registered as ``data.feature_cache``.
+ 
+-All builders write through ``save_array`` (``avito_ranker.io``), which never
+-replaces stored values by different ones unless asked to, and unlinks a file
+-before replacing it, so that a hard-linked copy keeps its stored values.
++Ordinary inputs use ``save_array`` (``avito_ranker.io``) for hard-link-safe updates.
++The corpus-history columns use one validated immutable generation per split.
+ """
+ from __future__ import annotations
+ 
+ from pathlib import Path
++from threading import local
++from weakref import WeakValueDictionary
+ 
+ import numba as nb
+ import numpy as np
+ 
+ from avito_ranker.data.flatten import read_flat
++from avito_ranker.features.names import CORPUS_HISTORY_ASOF_FILES
+ from avito_ranker.io import save_array
+ from avito_ranker.paths import path
+ 
+@@ -32,27 +34,71 @@ def n_candidates(split: str) -> int:
+     return len(read_flat(split, "cand_fidx"))
+ 
+ 
+-def save_input(out_dir: Path, split: str, name: str, values: np.ndarray, overwrite: bool = False) -> Path:
++def save_input(out_dir: Path, split: str, name: str, values: np.ndarray | Path,
++               overwrite: bool = False) -> Path:
+     """Write one candidate input as float32 to ``<out_dir>/<split>/<name>.npy`` (rules of ``save_array``).
+ 
+-    The fine-tune extras reuse 17 arrays of the train stage; when both families
+-    are built into one folder the second finds them in place.
++    Pass a closed, staged float32 NPY to publish it atomically without
++    copying the array or bringing the mapped rows into memory.
+     """
+-    values = np.ascontiguousarray(values, dtype=np.float32)
++    if isinstance(values, Path):
++        staged = np.load(values, mmap_mode="r")
++        shape, dtype = staged.shape, staged.dtype
++        del staged
++        if dtype != np.float32:
++            raise ValueError(f"{split}/{name}: expected float32, got {dtype}")
++    else:
++        values = np.ascontiguousarray(values, dtype=np.float32)
++        shape = values.shape
+     expected = n_candidates(split)
+-    if values.shape != (expected,):
+-        raise ValueError(f"{split}/{name}: shape {values.shape}, expected ({expected},)")
++    if shape != (expected,):
++        raise ValueError(f"{split}/{name}: shape {shape}, expected ({expected},)")
+     return save_array(out_dir / split / f"{name}.npy", values, overwrite)
+ 
+ 
+-def save_inputs(out_dir: Path, split: str, columns: dict[str, np.ndarray], overwrite: bool = False) -> list[str]:
++def save_inputs(out_dir: Path, split: str, columns: dict[str, np.ndarray | Path], overwrite: bool = False) -> list[str]:
+     """Write several inputs of one split and return their names."""
+     for name, values in columns.items():
+         save_input(out_dir, split, name, values, overwrite)
+     return list(columns)
+ 
+ 
++_mapped_corpus = local()
++
++
+ def load_input(split: str, name: str, folder: Path | None = None, mmap: bool = True) -> np.ndarray:
+-    """Read one stored input (default folder: ``data.feature_cache``)."""
+-    source = (folder or path("data.feature_cache")) / split / f"{name}.npy"
+-    return np.load(source, mmap_mode="r" if mmap else None)
++    """Read an input, pinning a corpus generation while its mapped columns are in use."""
++    if not name or "/" in name or "\\" in name or ".." in name or name in {".", ".."}:
++        raise ValueError(f"invalid feature name: {name!r}")
++    canonical = name.lower()
++    if canonical in CORPUS_HISTORY_ASOF_FILES and name != canonical:
++        raise ValueError(f"noncanonical corpus feature name: {name!r}")
++    cache = folder or path("data.feature_cache")
++    if name not in CORPUS_HISTORY_ASOF_FILES:
++        return np.load(cache / split / f"{name}.npy", mmap_mode="r" if mmap else None)
++
++    from avito_ranker.features.corpus_history_asof import resolve_corpus_history_asof_generation
++
++    if not mmap:
++        snapshot = resolve_corpus_history_asof_generation(split, folder=cache)
++        return np.load(snapshot.paths[name])
++
++    # Selected-split scoring calls this scalar API for each column and retains
++    # its memmaps together. Keep that read on one snapshot if a writer publishes
++    # while those maps are being opened. Once released, the next read resolves
++    # the current pointer and verifies the full generation again.
++    maps = getattr(_mapped_corpus, "maps", None)
++    if maps is None:
++        maps = _mapped_corpus.maps = WeakValueDictionary()
++    key = (cache.resolve(), split)
++    pinned = next((arr for (cache_key, _), arr in maps.copy().items()
++                   if cache_key == key and not arr._mmap.closed), None)
++    if pinned is None:
++        snapshot = resolve_corpus_history_asof_generation(split, folder=cache)
++    else:
++        snapshot = pinned._corpus_generation
++        snapshot.check_unchanged()
++    values = np.load(snapshot.paths[name], mmap_mode="r")
++    values._corpus_generation = snapshot
++    maps[key, id(values)] = values
++    return values
+diff --git a/avito_ranker/io.py b/avito_ranker/io.py
+index 9585355..678e321 100644
+--- a/avito_ranker/io.py
++++ b/avito_ranker/io.py
+@@ -10,13 +10,14 @@ Two kinds of output exist, with one rule each.
+ * Outputs of a run (checkpoints, predictions, pools, submissions, teacher
+   files): ``refuse_existing`` stops before any work when one of them exists.
+ 
+-A replaced file is unlinked first and written as a new file. Stored inputs
++Replacement uses a new inode. Stored inputs
+ are hard-linked between folders (``data.feature_cache`` shares 266 files with
+ ``data.features``), and writing into a shared inode would change the copy in
+ the other folder as well.
+ """
+ from __future__ import annotations
+ 
++import os
+ from pathlib import Path
+ 
+ import numpy as np
+@@ -46,15 +47,19 @@ def clear_for_rewrite(target: Path, overwrite: bool) -> None:
+     target.parent.mkdir(parents=True, exist_ok=True)
+ 
+ 
+-def save_array(target: Path, array: np.ndarray, overwrite: bool = False) -> Path:
++def save_array(target: Path, array: np.ndarray | Path, overwrite: bool = False) -> Path:
+     """Write an array to ``target`` unless the file already holds exactly these values.
+ 
+     A stored array is never replaced by different values unless ``overwrite``
+     is set: the stored artefacts took hours to build and trained checkpoints
+     depend on their exact values. With ``overwrite`` the old file is unlinked
+-    first, so a hard-linked copy elsewhere keeps its stored values.
++    first, so a hard-linked copy elsewhere keeps its stored values. Pass the
++    path of a staged NPY on the same filesystem to publish it atomically.
+     """
+     target = Path(target)
++    staged = array if isinstance(array, Path) else None
++    if staged is not None:
++        array = np.load(staged, mmap_mode="r")
+     target.parent.mkdir(parents=True, exist_ok=True)
+     if target.exists():
+         stored = np.load(target, mmap_mode="r")
+@@ -62,9 +67,15 @@ def save_array(target: Path, array: np.ndarray, overwrite: bool = False) -> Path
+             return target
+         del stored
+         if not overwrite:
++            del array
+             raise FileExistsError(f"{target} exists and holds other values; pass overwrite to replace it")
+-        target.unlink()
+-    np.save(target, array)
++        if staged is None:
++            target.unlink()
++    if staged is None:
++        np.save(target, array)
++    else:
++        del array  # the staging map must be closed before the rename on Windows
++        os.replace(staged, target)
+     return target
+ 
+ 
+diff --git a/configs/recipes/model_full_ds_w192_ht_sc025.toml b/configs/recipes/model_full_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..81e7170
+--- /dev/null
++++ b/configs/recipes/model_full_ds_w192_ht_sc025.toml
+@@ -0,0 +1,72 @@
++# Full-view matched control at width 192 with HeavyTail and CompleteP muP.
++
++[model]
++d_model = 192            # width of every token
++n_heads = 4
++n_history_layers = 1     # self-attention blocks over [user, history]
++n_blocks = 2             # (candidates -> history, candidates -> candidates) pairs
++ffn_multiplier = 2
++dropout = 0.1
++retrieval_slots = 16     # history items retrieved per candidate
++n_finetune_extras = 0    # the fine-tune stage sets 42
++use_dual_stream_ret = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
++use_heavy_tail_basis = true
++completep_mup = true
++softclone_alpha = 0.25
++softclone_cos_thresh = 0.90
++softclone_per_positive = false
++
++[view]
++# One entry per pre-computed input, in the column order of the dense block.
++#   file        array <feature cache>/<split>/<file>.npy
++#   scaling     log_count = log1p(max(x, 0)); clip_5, clip_10 = clip to that range;
++#               presence = 1 where the stored value exists
++#   rank_and_z  also feed the within-feed percentile rank and z-score (computed in the model)
++#   keep_raw    false: only the rank and z-score enter, because the raw scale differs between splits
++inputs = [
++  # Co-visitation of the candidate with the items of the feed's history, in other users' sequences.
++  { file = "seq_cv_invd20", scaling = "log_count", rank_and_z = true },
++  { file = "seq_cv_pop", scaling = "log_count" },
++  { file = "seq_cv_norm", scaling = "log_count" },
++  # Occurrences of the item in history snapshots (all events, event types 1 to 4),
++  # without the later snapshots of the same user.
++  { file = "it_hist_all_luo", scaling = "log_count", rank_and_z = true },
++  { file = "it_hist_et1_luo", scaling = "log_count" },
++  { file = "it_hist_et2_luo", scaling = "log_count" },
++  { file = "it_hist_et3_luo", scaling = "log_count" },
++  { file = "it_hist_et4_luo", scaling = "log_count" },
++  # Content-similarity neighbours among the candidates of the feed.
++  { file = "ctx_nd_hcent", scaling = "clip_10" },
++  { file = "ctx_nd_knn_f1", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h_dev", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u_dev", scaling = "clip_10" },
++  { file = "ctx_nd_max", scaling = "clip_10" },
++  { file = "ctx_nd_top5h", scaling = "clip_10" },
++  { file = "ctx_nd_top5u", scaling = "clip_10" },
++  { file = "ctx_nd_ucent", scaling = "clip_10" },
++  # How the candidates compete for the newest history items: hard ranks, then softmax shares.
++  { file = "ctx_hn_top1w", scaling = "clip_10" },
++  { file = "ctx_hn_rrw", scaling = "clip_10" },
++  { file = "ctx_hn_bestrk", scaling = "clip_10" },
++  { file = "ctx_hn_margin", scaling = "clip_10" },
++  { file = "ctx_hn_soft05", scaling = "clip_10" },
++  { file = "ctx_hn_e1_rrw", scaling = "clip_10" },
++  { file = "ctx_hs_mutual", scaling = "clip_10" },
++  { file = "ctx_hs_k128", scaling = "clip_10" },
++  { file = "ctx_hs_e1", scaling = "clip_10" },
++  { file = "ctx_hs_t10", scaling = "clip_10" },
++  # Scores of the self-supervised trajectory encoder: within-feed z-scores of its two
++  # objectives, their rescaled raw scores, the best match with the 32 newest history items,
++  # and a flag for rows that have a score at all.
++  { file = "pre2_fe_z", scaling = "clip_5" },
++  { file = "pre2_new_z", scaling = "clip_5" },
++  { file = "pre2_fe_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_new_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_hmax32", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_fe", scaling = "presence" },
++]
+diff --git a/configs/recipes/model_full_ds_w192_ht_sc025_et510.toml b/configs/recipes/model_full_ds_w192_ht_sc025_et510.toml
+new file mode 100644
+index 0000000..343e481
+--- /dev/null
++++ b/configs/recipes/model_full_ds_w192_ht_sc025_et510.toml
+@@ -0,0 +1,82 @@
++# Full view with strictly past train corpus history at width 192 with HeavyTail and CompleteP muP.
++
++[model]
++d_model = 192            # width of every token
++n_heads = 4
++n_history_layers = 1     # self-attention blocks over [user, history]
++n_blocks = 2             # (candidates -> history, candidates -> candidates) pairs
++ffn_multiplier = 2
++dropout = 0.1
++retrieval_slots = 16     # history items retrieved per candidate
++n_finetune_extras = 0    # the fine-tune stage sets 42
++use_dual_stream_ret = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
++use_heavy_tail_basis = true
++completep_mup = true
++softclone_alpha = 0.25
++softclone_cos_thresh = 0.90
++softclone_per_positive = false
++
++[view]
++# One entry per pre-computed input, in the column order of the dense block.
++#   file        array <feature cache>/<split>/<file>.npy
++#   scaling     log_count = log1p(max(x, 0)); clip_5, clip_10 = clip to that range;
++#               presence = 1 where the stored value exists
++#   rank_and_z  also feed the within-feed percentile rank and z-score (computed in the model)
++#   keep_raw    false: only the rank and z-score enter, because the raw scale differs between splits
++inputs = [
++  # Co-visitation of the candidate with the items of the feed's history, in other users' sequences.
++  { file = "seq_cv_invd20", scaling = "log_count", rank_and_z = true },
++  { file = "seq_cv_pop", scaling = "log_count" },
++  { file = "seq_cv_norm", scaling = "log_count" },
++  # Occurrences of the item in history snapshots (all events, event types 1 to 4),
++  # without the later snapshots of the same user.
++  { file = "it_hist_all_luo", scaling = "log_count", rank_and_z = true },
++  { file = "it_hist_et1_luo", scaling = "log_count" },
++  { file = "it_hist_et2_luo", scaling = "log_count" },
++  { file = "it_hist_et3_luo", scaling = "log_count" },
++  { file = "it_hist_et4_luo", scaling = "log_count" },
++  # Content-similarity neighbours among the candidates of the feed.
++  { file = "ctx_nd_hcent", scaling = "clip_10" },
++  { file = "ctx_nd_knn_f1", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h_dev", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u_dev", scaling = "clip_10" },
++  { file = "ctx_nd_max", scaling = "clip_10" },
++  { file = "ctx_nd_top5h", scaling = "clip_10" },
++  { file = "ctx_nd_top5u", scaling = "clip_10" },
++  { file = "ctx_nd_ucent", scaling = "clip_10" },
++  # How the candidates compete for the newest history items: hard ranks, then softmax shares.
++  { file = "ctx_hn_top1w", scaling = "clip_10" },
++  { file = "ctx_hn_rrw", scaling = "clip_10" },
++  { file = "ctx_hn_bestrk", scaling = "clip_10" },
++  { file = "ctx_hn_margin", scaling = "clip_10" },
++  { file = "ctx_hn_soft05", scaling = "clip_10" },
++  { file = "ctx_hn_e1_rrw", scaling = "clip_10" },
++  { file = "ctx_hs_mutual", scaling = "clip_10" },
++  { file = "ctx_hs_k128", scaling = "clip_10" },
++  { file = "ctx_hs_e1", scaling = "clip_10" },
++  { file = "ctx_hs_t10", scaling = "clip_10" },
++  # Scores of the self-supervised trajectory encoder: within-feed z-scores of its two
++  # objectives, their rescaled raw scores, the best match with the 32 newest history items,
++  # and a flag for rows that have a score at all.
++  { file = "pre2_fe_z", scaling = "clip_5" },
++  { file = "pre2_new_z", scaling = "clip_5" },
++  { file = "pre2_fe_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_new_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_hmax32", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_fe", scaling = "presence" },
++  # Train-history counts use strictly earlier UTC days (s < d) for train candidates.
++  # Val and test use all train days. Both category and item counts exclude
++  # the logged-in target user's eligible train history.
++  { file = "ch_tr_n", scaling = "log_count" },
++  { file = "ch_tr_e1", scaling = "log_count" },
++  { file = "ch_tr_e2", scaling = "log_count" },
++  { file = "ch_tr_e3", scaling = "log_count" },
++  { file = "ch_tr_e4", scaling = "log_count" },
++  { file = "ch_tr_eo", scaling = "log_count", rank_and_z = true },
++  { file = "ih_tr_eo", scaling = "log_count", rank_and_z = true },
++]
+diff --git a/configs/recipes/model_poplight_ds_w192_ht_sc025.toml b/configs/recipes/model_poplight_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..cc6aa8e
+--- /dev/null
++++ b/configs/recipes/model_poplight_ds_w192_ht_sc025.toml
+@@ -0,0 +1,63 @@
++# Popularity-light view with clipped exposure at width 192 with HeavyTail and CompleteP muP.
++
++[model]
++d_model = 192            # width of every token
++n_heads = 4
++n_history_layers = 1     # self-attention blocks over [user, history]
++n_blocks = 2             # (candidates -> history, candidates -> candidates) pairs
++ffn_multiplier = 2
++dropout = 0.1
++retrieval_slots = 16     # history items retrieved per candidate
++n_finetune_extras = 0    # the fine-tune stage sets 42
++use_dual_stream_ret = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
++use_heavy_tail_basis = true
++completep_mup = true
++softclone_alpha = 0.25
++softclone_cos_thresh = 0.90
++softclone_per_positive = false
++
++[view]
++# One entry per pre-computed input, in the column order of the dense block.
++#   file        array <feature cache>/<split>/<file>.npy
++#   scaling     log_count = log1p(max(x, 0)); clip_5, clip_10 = clip to that range;
++#               presence = 1 where the stored value exists
++#   rank_and_z  also feed the within-feed percentile rank and z-score (computed in the model)
++#   keep_raw    false: only the rank and z-score enter, because the raw scale differs between splits
++inputs = [
++  # Content-similarity neighbours among the candidates of the feed.
++  { file = "ctx_nd_hcent", scaling = "clip_10" },
++  { file = "ctx_nd_knn_f1", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h_dev", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u_dev", scaling = "clip_10" },
++  { file = "ctx_nd_max", scaling = "clip_10" },
++  { file = "ctx_nd_top5h", scaling = "clip_10" },
++  { file = "ctx_nd_top5u", scaling = "clip_10" },
++  { file = "ctx_nd_ucent", scaling = "clip_10" },
++  # How the candidates compete for the newest history items: hard ranks, then softmax shares.
++  { file = "ctx_hn_top1w", scaling = "clip_10" },
++  { file = "ctx_hn_rrw", scaling = "clip_10" },
++  { file = "ctx_hn_bestrk", scaling = "clip_10" },
++  { file = "ctx_hn_margin", scaling = "clip_10" },
++  { file = "ctx_hn_soft05", scaling = "clip_10" },
++  { file = "ctx_hn_e1_rrw", scaling = "clip_10" },
++  { file = "ctx_hs_mutual", scaling = "clip_10" },
++  { file = "ctx_hs_k128", scaling = "clip_10" },
++  { file = "ctx_hs_e1", scaling = "clip_10" },
++  { file = "ctx_hs_t10", scaling = "clip_10" },
++  # Scores of the self-supervised trajectory encoder: within-feed z-scores of its two
++  # objectives, their rescaled raw scores, the best match with the 32 newest history items,
++  # and a flag for rows that have a score at all.
++  { file = "pre2_fe_z", scaling = "clip_5" },
++  { file = "pre2_new_z", scaling = "clip_5" },
++  { file = "pre2_fe_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_new_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_hmax32", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_fe", scaling = "presence" },
++  # Exposure: log1p(min(impressions of the item in train feeds, 50)).
++  { file = "xp_imp_c50", scaling = "clip_10" },
++]
+diff --git a/configs/recipes/student_full_ds_w192_ht_sc025.toml b/configs/recipes/student_full_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..9e5bc1e
+--- /dev/null
++++ b/configs/recipes/student_full_ds_w192_ht_sc025.toml
+@@ -0,0 +1,28 @@
++# Distilled student for the full-view matched control recipe, using mean11.
++
++model = "full_ds_w192_ht_sc025"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
++teacher_weight = 0.5               # 0.5 * per-feed OvN(SoftClone) + 0.5 * listwise(distillation_target)
++position_weight = 0.5              # weight of the production-order loss until the cooldown ...
++position_weight_end = 0.1          # ... then annealed with the learning rate down to this
++position_temperature = 10.0        # its target is softmax(-position / 10)
++
++[schedule]
++epochs = 10                        # 9,984 steps per epoch over the 3,151,208 train feeds
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2            # 1-sqrt decay to 3% of the peak over the last 20% of the steps
++exploration_probability = 0.02     # chance that a cooldown step trains on a batch of random-order feeds
++
++[batches]
++max_candidates = 32768             # padded candidates per batch
++max_feeds = 512
++
++[holdout]
++feeds = 0                          # train on every train feed and keep the last step
++eval_every = 2500                  # steps between two validation scores in the log
+diff --git a/configs/recipes/student_full_ds_w192_ht_sc025_et510.toml b/configs/recipes/student_full_ds_w192_ht_sc025_et510.toml
+new file mode 100644
+index 0000000..b629732
+--- /dev/null
++++ b/configs/recipes/student_full_ds_w192_ht_sc025_et510.toml
+@@ -0,0 +1,28 @@
++# Distilled student for the full view with day-blocked corpus history recipe, using mean11.
++
++model = "full_ds_w192_ht_sc025_et510"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
++teacher_weight = 0.5               # 0.5 * per-feed OvN(SoftClone) + 0.5 * listwise(distillation_target)
++position_weight = 0.5              # weight of the production-order loss until the cooldown ...
++position_weight_end = 0.1          # ... then annealed with the learning rate down to this
++position_temperature = 10.0        # its target is softmax(-position / 10)
++
++[schedule]
++epochs = 10                        # 9,984 steps per epoch over the 3,151,208 train feeds
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2            # 1-sqrt decay to 3% of the peak over the last 20% of the steps
++exploration_probability = 0.02     # chance that a cooldown step trains on a batch of random-order feeds
++
++[batches]
++max_candidates = 32768             # padded candidates per batch
++max_feeds = 512
++
++[holdout]
++feeds = 0                          # train on every train feed and keep the last step
++eval_every = 2500                  # steps between two validation scores in the log
+diff --git a/configs/recipes/student_poplight_ds_w192_ht_sc025.toml b/configs/recipes/student_poplight_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..f0d4d11
+--- /dev/null
++++ b/configs/recipes/student_poplight_ds_w192_ht_sc025.toml
+@@ -0,0 +1,28 @@
++# Distilled student for the popularity-light view with clipped exposure recipe, using mean11.
++
++model = "poplight_ds_w192_ht_sc025"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
++teacher_weight = 0.5               # 0.5 * per-feed OvN(SoftClone) + 0.5 * listwise(distillation_target)
++position_weight = 0.5              # weight of the production-order loss until the cooldown ...
++position_weight_end = 0.1          # ... then annealed with the learning rate down to this
++position_temperature = 10.0        # its target is softmax(-position / 10)
++
++[schedule]
++epochs = 10                        # 9,984 steps per epoch over the 3,151,208 train feeds
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2            # 1-sqrt decay to 3% of the peak over the last 20% of the steps
++exploration_probability = 0.02     # chance that a cooldown step trains on a batch of random-order feeds
++
++[batches]
++max_candidates = 32768             # padded candidates per batch
++max_feeds = 512
++
++[holdout]
++feeds = 0                          # train on every train feed and keep the last step
++eval_every = 2500                  # steps between two validation scores in the log
+diff --git a/configs/recipes/teacher_hard_label_ds_w192_ht_sc025.toml b/configs/recipes/teacher_hard_label_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..cda94b9
+--- /dev/null
++++ b/configs/recipes/teacher_hard_label_ds_w192_ht_sc025.toml
+@@ -0,0 +1,28 @@
++# Hard-label training for the full-view matched control recipe.
++
++model = "full_ds_w192_ht_sc025"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher_weight = 0.0
++position_weight = 0.5
++position_weight_end = 0.1
++position_temperature = 10.0
++
++[schedule]
++epochs = 10
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2
++exploration_probability = 0.02
++
++[batches]
++max_candidates = 32768
++max_feeds = 512
++
++[holdout]
++feeds = 30000
++select_from_step = 12000
++eval_every = 2500
+diff --git a/configs/recipes/teacher_hard_label_ds_w192_ht_sc025_et510.toml b/configs/recipes/teacher_hard_label_ds_w192_ht_sc025_et510.toml
+new file mode 100644
+index 0000000..8d96c8a
+--- /dev/null
++++ b/configs/recipes/teacher_hard_label_ds_w192_ht_sc025_et510.toml
+@@ -0,0 +1,28 @@
++# Hard-label training for the full view with day-blocked corpus history recipe.
++
++model = "full_ds_w192_ht_sc025_et510"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher_weight = 0.0
++position_weight = 0.5
++position_weight_end = 0.1
++position_temperature = 10.0
++
++[schedule]
++epochs = 10
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2
++exploration_probability = 0.02
++
++[batches]
++max_candidates = 32768
++max_feeds = 512
++
++[holdout]
++feeds = 30000
++select_from_step = 12000
++eval_every = 2500
+diff --git a/configs/recipes/teacher_hard_label_poplight_ds_w192_ht_sc025.toml b/configs/recipes/teacher_hard_label_poplight_ds_w192_ht_sc025.toml
+new file mode 100644
+index 0000000..31f34cc
+--- /dev/null
++++ b/configs/recipes/teacher_hard_label_poplight_ds_w192_ht_sc025.toml
+@@ -0,0 +1,28 @@
++# Hard-label training for the popularity-light view with clipped exposure recipe.
++
++model = "poplight_ds_w192_ht_sc025"
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher_weight = 0.0
++position_weight = 0.5
++position_weight_end = 0.1
++position_temperature = 10.0
++
++[schedule]
++epochs = 10
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2
++exploration_probability = 0.02
++
++[batches]
++max_candidates = 32768
++max_feeds = 512
++
++[holdout]
++feeds = 30000
++select_from_step = 12000
++eval_every = 2500
+diff --git a/scripts/02_build_features.py b/scripts/02_build_features.py
+index 070cf8c..c79e02e 100644
+--- a/scripts/02_build_features.py
++++ b/scripts/02_build_features.py
+@@ -12,6 +12,7 @@ Families (any subset, in any order):
+   exposure      xp_imp_c50 (popularity-light view)             train, val, test     1 min
+   exploration   exploration probability of every train feed    one .npz            11 min
+   encoder       pre2_* (6), from stored raw encoder scores     train, val, test     1 min
++  corpus_asof   7 train-only corpus history counts            train, val, test
+   extras        the 42 fine-tune extras                        val, test            2 min
+ 
+ Times were measured on 2026-11-16 with 12 threads, building every family
+@@ -45,7 +46,7 @@ import tomllib
+ from collections.abc import Callable
+ from pathlib import Path
+ 
+-FAMILIES = ("counts", "covisitation", "context", "exposure", "exploration", "encoder", "extras")
++FAMILIES = ("counts", "covisitation", "context", "exposure", "exploration", "encoder", "extras", "corpus_asof")
+ RANKER_EVENT_TYPES = (0, 1, 2, 3, 4)  # 0 = all events
+ 
+ Save = Callable[[str, dict], None]
+@@ -138,6 +139,13 @@ def build_extras(args: argparse.Namespace, out: Path, save: Save, log: Log) -> N
+             save(split, columns)
+ 
+ 
++def build_corpus_asof(args: argparse.Namespace, out: Path, save: Save, log: Log) -> None:
++    """Publish one validated day-blocked corpus generation per split."""
++    from avito_ranker.features.corpus_history_asof import build_corpus_history_asof
++
++    build_corpus_history_asof(args.splits, out_dir=out, overwrite=args.overwrite, log=log)
++
++
+ BUILDERS = {
+     "counts": build_counts,
+     "covisitation": build_covisitation,
+@@ -146,6 +154,7 @@ BUILDERS = {
+     "exploration": build_exploration,
+     "encoder": build_encoder,
+     "extras": build_extras,
++    "corpus_asof": build_corpus_asof,
+ }
+ 
+ 
+diff --git a/tests/test_w23_corpus_et510_poplight.py b/tests/test_w23_corpus_et510_poplight.py
+new file mode 100644
+index 0000000..f3ba3d5
+--- /dev/null
++++ b/tests/test_w23_corpus_et510_poplight.py
+@@ -0,0 +1,774 @@
++"""CPU checks for the past-only corpus and the three matched w192 views."""
++from __future__ import annotations
++
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import numba as nb
++import numpy as np
++import polars as pl
++import pytest
++import torch
++from support import RECIPE_DIR
++from test_w19_heavytail_c93_w384 import _make_batch
++
++from avito_ranker import paths
++from avito_ranker.data.loader import load_split
++from avito_ranker.features import corpus_history_asof as corpus
++from avito_ranker.features.store import load_input
++from avito_ranker.model import Ranker, build_ranker, load_recipe, read_checkpoint, save_checkpoint
++from avito_ranker.model.config import n_within_cat_columns
++from avito_ranker.training.optim import build_optimizers
++from avito_ranker.training.train import TrainingRecipe, training_loss
++
++FILES = ("ch_tr_n", "ch_tr_e1", "ch_tr_e2", "ch_tr_e3", "ch_tr_e4", "ch_tr_eo", "ih_tr_eo")
++FULL = "full_ds_w192_ht_sc025"
++ET510 = "full_ds_w192_ht_sc025_et510"
++POPLIGHT = "poplight_ds_w192_ht_sc025"
++BIG_ITEM = 1_500_000_000
++
++# Each history row is (item, category, event type). Train includes two owners
++# on one day, every event bucket, invalid categories, and repeated events.
++HISTORIES = (
++    [(10, 1, 5), (20, 2, 1), (40, 1, 3)],
++    [(10, 1, 6), (20, 2, 2)],
++    [(10, 1, 5), (10, 1, 10), (20, 2, 4), (BIG_ITEM, -1, 5)],
++    [(10, 1, 7), (20, 2, 8), (40, 54, 5)],
++    [(10, 1, 9), (20, 2, 2)],
++    [(10, 1, 5), (20, 2, 10), (20, 2, 4), (40, 1, 1)],
++)
++
++
++@pytest.fixture(scope="module", autouse=True)
++def cpu_threads():
++    old_torch, old_numba = torch.get_num_threads(), nb.get_num_threads()
++    torch.set_num_threads(2)
++    nb.set_num_threads(min(old_numba, 2))
++    yield
++    torch.set_num_threads(old_torch)
++    nb.set_num_threads(old_numba)
++
++
++def _write_flat(root, split, days, users, histories, big_item=BIG_ITEM):
++    folder = root / "flat" / split
++    folder.mkdir(parents=True, exist_ok=True)
++    n = len(days)
++    m = 5
++    h = np.array([len(rows) for rows in histories], dtype=np.int32)
++    timestamps = (20_000 + np.asarray(days, np.int64)) * 86400
++    timestamps[0] += 86399  # UTC still; the Moscow date is already tomorrow.
++    pl.DataFrame({
++        "fidx": np.arange(n, dtype=np.int32),
++        "feed_id": np.arange(n, dtype=np.int64) + 100,
++        "timestamp": timestamps,
++        "user_id": np.array(users, dtype=np.int64),
++        "M": np.full(n, m, np.int32),
++        "H": h,
++        "cand_off": np.arange(n, dtype=np.int64) * m,
++        "hist_off": np.cumsum(h, dtype=np.int64) - h,
++    }).write_parquet(folder / "feeds.parquet")
++    hist_item, hist_cat, hist_et = np.asarray(
++        [row for rows in histories for row in rows], dtype=np.int32,
++    ).reshape(-1, 3).T
++    arrays = {
++        "cand_fidx": np.repeat(np.arange(n, dtype=np.int32), m),
++        "cand_item_id": np.tile(np.array([10, 20, big_item, 40, 99], np.int32), n),
++        "cand_category_id": np.tile(np.array([1, 2, -1, 54, 1], np.int16), n),
++        "cand_emb_idx": np.zeros(n * m, np.int32),
++        "cand_target": np.tile(np.array([1, 0, 0, 0, 0], np.int8), n),
++        "cand_pos": np.tile(np.arange(m, dtype=np.int16), n),
++        "hist_fidx": np.repeat(np.arange(n, dtype=np.int32), h),
++        "hist_item_id": hist_item,
++        "hist_category_id": hist_cat.astype(np.int16),
++        "hist_event_type": hist_et.astype(np.int8),
++        "hist_emb_idx": np.zeros(len(hist_item), np.int32),
++        "hist_event_source": np.zeros(len(hist_item), np.int8),
++        "user_emb": np.zeros((n, 128), np.int8),
++    }
++    arrays.update({f"cand_f{k}": np.full(n * m, 0.5, np.float32) for k in range(1, 6)})
++    for name, values in arrays.items():
++        np.save(folder / f"{name}.npy", values)
++    embedding_dir = root / "raw" / split / "item_embeddings"
++    embedding_dir.mkdir(parents=True, exist_ok=True)
++    (embedding_dir / "data.meta").write_bytes(b'{"shape": [1, 128]}\n')
++    (embedding_dir / "data.memmap").write_bytes(bytes(128))
++
++
++@pytest.fixture
++def flat(tmp_path, monkeypatch):
++    config = tmp_path / "paths.toml"
++    config.write_text(
++        '[data]\nflat = "flat"\nfeature_cache = "cache"\ncompetition = "raw"\n'
++        f'[configs]\nrecipes = "{RECIPE_DIR.as_posix()}"\n',
++        encoding="utf-8", newline="\n",
++    )
++    monkeypatch.setenv("AVITO_PATHS", str(config))
++    monkeypatch.setattr(corpus, "CHUNK", 3)  # Exercise chunk boundaries inside snapshots.
++    paths._table.cache_clear()
++    _write_flat(tmp_path, "train", [0, 3, 4, 4, 7, 8], [11, 11, 11, 0, 0, 11], HISTORIES)
++    for split, day in (("val", 15), ("test", 16)):
++        _write_flat(tmp_path, split, [day] * 3, [11, 0, 88], [[(99, 1, 5), (40, 2, 1)]] * 3)
++    yield tmp_path
++    paths._table.cache_clear()
++
++
++def _read_columns(split, folder=None):
++    snapshot = corpus.resolve_corpus_history_asof_paths(split, folder=folder)
++    arrays = [np.load(snapshot[name]) for name in FILES]
++    assert all(a.dtype == np.float32 for a in arrays)
++    return np.stack(arrays, axis=-1).reshape(-1, 5, 7)
++
++
++def _expected(cat1, cat2, item_counts, scale=1):
++    invalid = [0] * 6
++    cat_counts = [cat1, cat2, invalid, invalid, cat1]
++    return (np.column_stack((cat_counts, item_counts)) * scale).astype(np.float32)
++
++
++@pytest.mark.filterwarnings("error::numba.core.errors.NumbaTypeSafetyWarning")
++def test_utc_past_only_scaling_and_self_user_exclusion(flat):
++    assert corpus.CORPUS_HISTORY_ASOF_FILES == FILES
++    corpus.build_corpus_history_asof()
++    zero = np.zeros((5, 7), np.float32)
++    expected = np.stack([
++        # Day 0 has no sources. On days 3 and 4 all strictly earlier rows belong to user 11.
++        zero, zero, zero,
++        # The other day-4 feed is anonymous and includes both earlier snapshots.
++        _expected([3, 0, 0, 1, 0, 2], [2, 1, 1, 0, 0, 0], [2, 0, 0, 0, 0], 6 / 2),
++        # The day-7 anonymous feed retains earlier anonymous history.
++        _expected([6, 0, 0, 1, 0, 5], [4, 1, 1, 0, 1, 1], [5, 1, 1, 1, 0], 6 / 4),
++        # Day 8 uses days 0, 3, 4 and 7, then excludes user 11.
++        _expected([2, 0, 0, 0, 0, 2], [2, 0, 1, 0, 0, 1], [2, 1, 0, 1, 0], 6 / 5),
++    ])
++    np.testing.assert_array_equal(_read_columns("train"), expected)
++    own_removed = _expected([2, 0, 0, 0, 0, 2], [2, 0, 1, 0, 0, 1], [2, 1, 0, 1, 0])
++    all_train = _expected([9, 1, 0, 1, 0, 7], [7, 1, 2, 0, 2, 2], [7, 2, 1, 1, 0])
++    for split in ("val", "test"):
++        np.testing.assert_array_equal(_read_columns(split), np.stack([own_removed, all_train, all_train]))
++    for split in ("train", "val", "test"):
++        generation = corpus.resolve_corpus_history_asof_generation(split)
++        pointer = json.loads((flat / "cache" / split / corpus.CURRENT).read_bytes())
++        assert generation.id == pointer["generation_id"]
++        assert generation.manifest["version"] == corpus.CORPUS_HISTORY_ASOF_VERSION
++        assert generation.manifest["train_n_feeds"] == 6
++        assert generation.manifest["source_fingerprint"] == corpus.corpus_source_fingerprint(split)
++        assert {p.name for p in generation.paths.values()} == {f"{name}.npy" for name in FILES}
++
++
++def test_fixed_roster_future_content_mutation_has_zero_effect(flat):
++    days = [0, 1, 1, 1, 2, 12]
++    users = [11, 11, 11, 0, 11, 0]
++    histories = [[(10, 1, event)] for event in (5, 6, 7, 8, 9, 10)]
++    _write_flat(flat, "train", days, users, histories)
++    corpus.build_corpus_history_asof(("train",))
++    before = _read_columns("train")
++    np.testing.assert_array_equal(before[:3], np.zeros((3, 5, 7), np.float32))
++    np.testing.assert_array_equal(before[3, 0, [0, 5, 6]], [6, 6, 6])
++    # Both own day-1 snapshots are visible to day 2 and both are subtracted.
++    np.testing.assert_array_equal(before[4, 0, [0, 5, 6]], [1.5, 1.5, 1.5])
++    changed = [*histories[:4], [(20, 2, 5)] * 5, [(10, 1, 5)] * 10]
++    _write_flat(flat, "train", days, users, changed)
++    corpus.ensure_corpus_history_asof(("train",))
++    after = _read_columns("train")
++    np.testing.assert_array_equal(after[:5], before[:5])
++    assert not np.array_equal(after[5], before[5])
++
++
++def test_roster_growth_changes_earlier_train_scaling(flat):
++    histories = [[(10, 1, 5)], [], []]
++    _write_flat(flat, "train", [0, 1], [1, 0], histories[:2])
++    first = corpus.ensure_corpus_history_asof(("train",))["train"]
++    before = _read_columns("train")
++    _write_flat(flat, "train", [0, 1, 12], [1, 0, 0], histories)
++    grown = corpus.ensure_corpus_history_asof(("train",))["train"]
++    after = _read_columns("train")
++    assert first.manifest["train_n_feeds"] == 2
++    assert grown.manifest["train_n_feeds"] == 3
++    assert first.id != grown.id
++    np.testing.assert_array_equal(before[1, 0, [0, 5, 6]], [2, 2, 2])
++    np.testing.assert_array_equal(after[1, 0, [0, 5, 6]], [3, 3, 3])
++    np.testing.assert_array_equal(before[0], after[0])
++
++
++def test_evaluation_history_targets_and_other_feeds_have_zero_effect(flat):
++    corpus.build_corpus_history_asof()
++    original_train = _read_columns("train")
++    for split in ("val", "test"):
++        folder = flat / "flat" / split
++        before = _read_columns(split)
++        fingerprint = corpus.corpus_source_fingerprint(split)
++        for file in (*folder.glob("hist_*.npy"), folder / "cand_target.npy"):
++            file.unlink()
++        assert corpus.corpus_source_fingerprint(split) == fingerprint
++        np.testing.assert_array_equal(_read_columns(split), before)
++        for name, replacement in (("cand_item_id", 20), ("cand_category_id", 2)):
++            file = folder / f"{name}.npy"
++            values = np.load(file)
++            values[5:10] = replacement
++            np.save(file, values)
++        _replace_feed_column(folder, pl.Series("user_id", [11, 11, 88], dtype=pl.Int64))
++        with pytest.raises(corpus.CorpusCacheError, match="stale source fingerprint"):
++            load_input(split, "ih_tr_eo")
++        corpus.ensure_corpus_history_asof((split,))
++        after = _read_columns(split)
++        np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
++        assert not np.array_equal(after[1], before[1])
++    np.testing.assert_array_equal(_read_columns("train"), original_train)
++
++
++def _replace_feed_column(folder, series):
++    file = folder / "feeds.parquet"
++    pl.read_parquet(file).with_columns(series).write_parquet(file)
++
++
++@pytest.mark.parametrize("empty_history", [False, True])
++def test_empty_past_or_empty_history(flat, empty_history):
++    days = [0, 8] if empty_history else [0]
++    histories = [[], []] if empty_history else HISTORIES[:1]
++    _write_flat(flat, "train", days, [11] * len(days), histories)
++    corpus.build_corpus_history_asof()
++    np.testing.assert_array_equal(_read_columns("train"), np.zeros((len(days), 5, 7), np.float32))
++    if empty_history:
++        for split in ("val", "test"):
++            np.testing.assert_array_equal(_read_columns(split), np.zeros((3, 5, 7), np.float32))
++
++
++def _audit_cli(flat, split, monkeypatch, *flags):
++    monkeypatch.setenv("NUMBA_NUM_THREADS", "2")
++    report_file = flat / "audit" / f"{split}.json"
++    result = subprocess.run(
++        [sys.executable, "-m", "avito_ranker.features.corpus_history_asof",
++         "--audit-split", split, "--out-report", str(report_file), *flags],
++        cwd=Path(corpus.__file__).resolve().parents[2], capture_output=True, text=True, timeout=180,
++    )
++    assert report_file.read_bytes() == result.stdout.encode("utf-8"), result.stderr
++    return result, json.loads(result.stdout)
++
++
++def _aligned_baseline(flat):
++    folder = flat / "flat" / "val"
++    items = np.load(folder / "cand_item_id.npy").reshape(3, -1)
++    counts = []
++    owners = [11, 11, 11, 0, 0, 11]
++    for user, candidates in zip([11, 0, 88], items):
++        observed = [item for owner, rows in zip(owners, HISTORIES)
++                    if not user or user != owner for item, _, _ in rows]
++        counts.extend(observed.count(item) for item in candidates)
++    baseline = np.asarray(counts, np.float32)
++    np.save(flat / "cache" / "val" / "it_hist_all_luo.npy", baseline)
++    return baseline
++
++
++def test_release_audit_checks_published_cache_oracle_and_both_cold_masks(flat, monkeypatch):
++    train_candidates = flat / "flat" / "train" / "cand_item_id.npy"
++    train_items = np.load(train_candidates)
++    train_items[np.isin(train_items, [40, 99])] = 77
++    np.save(train_candidates, train_items)
++    gen = corpus.build_corpus_history_asof(("val",))["val"]
++    baseline = _aligned_baseline(flat)
++    result, report = _audit_cli(flat, "val", monkeypatch)
++    assert result.returncode == 0, result.stderr
++    assert report["passed"]
++    assert report["generation_id"] == gen.id
++    assert report["source_fingerprint"] == gen.manifest["source_fingerprint"]
++    assert report["published_cache_verified"]
++    assert report["rebuild_comparison"]["columns_max_abs_diff"] == dict.fromkeys(FILES, 0.0)
++    assert report["provenance"]["train_max_utc_day"] == 20_008
++    assert report["provenance"]["split_min_utc_day"] == 20_015
++    assert report["provenance"]["split_strictly_after_train"]
++    assert report["provenance"]["past_only_strict_lt"]
++    assert report["oracle"]["n_sample_feeds"] == 3
++    assert report["oracle"]["n_sample_rows"] == 15
++    assert report["oracle"]["sample_feed_counts"]["repeat_history_user"] == 1
++    assert report["oracle"]["sample_feed_counts"]["anonymous"] == 1
++    assert report["oracle"]["category_max_abs_diff"] == report["oracle"]["item_max_abs_diff"] == 0.0
++    assert tuple(report["columns"]) == FILES
++    assert report["candidate_mask_source"] == "train/cand_item_id.npy"
++
++    slices = report["slices"]
++    assert set(slices) == {"history_count_zero", "history_count_positive",
++                          "never_train_candidate", "seen_train_candidate"}
++    cold = slices["history_count_zero"]
++    assert cold["n_rows"] == np.count_nonzero(baseline == 0)
++    assert cold["ih_tr_eo_nonzero_rate"] == cold["ih_tr_eo_within_feed_varies_rate"] == 0.0
++    warm = slices["history_count_positive"]
++    assert warm["n_rows"] == np.count_nonzero(baseline > 0)
++    assert warm["ch_tr_eo_within_feed_varies_rate"] > 0
++    assert warm["ih_tr_eo_within_feed_varies_rate"] > 0
++    assert warm["ih_tr_eo_spearman_vs_baseline"] > 0
++    assert warm["ih_tr_eo_residual_variance_given_baseline"] > 0
++    assert slices["never_train_candidate"]["ih_tr_eo_nonzero_rate"] == 0.5
++    assert slices["never_train_candidate"]["ih_tr_eo_within_feed_varies_rate"] == 1.0
++
++    np.save(flat / "cache" / "val" / "xp_imp_c50.npy", np.ones(15, np.float32))
++    with_exposure = corpus.audit_corpus_history_asof("val")
++    assert with_exposure["candidate_mask_source"] == "xp_imp_c50"
++    assert with_exposure["slices"]["never_train_candidate"]["n_rows"] == 0
++
++    np.save(gen.paths["ih_tr_eo"], np.zeros(15, np.float32))
++    broken, failed = _audit_cli(flat, "val", monkeypatch)
++    assert broken.returncode != 0
++    assert failed["generation_id"] == gen.id
++    assert not failed["passed"] and not failed["published_cache_verified"]
++    assert "ih_tr_eo.npy" in failed["error"] and "SHA-256" in failed["error"]
++
++
++def test_audit_detects_a_kernel_regression_shared_by_publish_and_rebuild(flat, monkeypatch):
++    write = corpus._write_split
++
++    def buggy_write(*args):
++        files = write(*args)
++        for name in ("ch_tr_eo", "ih_tr_eo"):
++            np.save(files[name], np.zeros(15, np.float32))
++        return files
++
++    monkeypatch.setattr(corpus, "_write_split", buggy_write)
++    corpus.build_corpus_history_asof(("val",))
++    audit = corpus.audit_corpus_history_asof("val", skip_baseline=True)
++    assert audit["published_cache_verified"] and audit["rebuild_comparison"]["passed"]
++    assert not audit["passed"]
++    assert not audit["provenance"]["self_user_excluded_cat"]
++    assert not audit["provenance"]["self_user_excluded_item"]
++    assert audit["oracle"]["category_max_abs_diff"] > 0
++    assert audit["oracle"]["item_max_abs_diff"] > 0
++
++
++def test_audit_missing_cache_baseline_and_rebuild_only(flat, monkeypatch):
++    process, missing_cache = _audit_cli(flat, "test", monkeypatch, "--skip-baseline")
++    assert process.returncode != 0
++    assert not missing_cache["passed"] and not missing_cache["published_cache_verified"]
++    corpus.build_corpus_history_asof(("test",))
++    absent = corpus.audit_corpus_history_asof("test")
++    assert not absent["passed"]
++    assert absent["baseline_status"] == "missing"
++    assert "it_hist_all_luo.npy" in absent["error"]
++    process, rebuild = _audit_cli(flat, "train", monkeypatch, "--rebuild-only", "--skip-baseline")
++    assert process.returncode == 0, process.stderr
++    assert rebuild["passed"] and rebuild["generation_id"] is None
++    assert rebuild["baseline_status"] == "skipped"
++    assert rebuild["oracle"]["sample_feed_counts"]["first_utc_day"] == 1
++    assert rebuild["oracle"]["max_abs_diff"] == 0.0
++    assert not (flat / "cache" / "train" / corpus.CURRENT).exists()
++
++
++def test_release_audit_detects_exact_mismatch_in_a_valid_manifest(flat, monkeypatch):
++    gen = corpus.build_corpus_history_asof(("val",))["val"]
++    output = gen.paths["ch_tr_e1"]
++    np.save(output, np.load(output) + np.float32(1))
++    gen.manifest["outputs"]["ch_tr_e1"] = corpus._output_metadata(output, 15)
++    raw = corpus._json_bytes(gen.manifest)
++    output.with_name("manifest.json").write_bytes(raw)
++    pointer = flat / "cache" / "val" / corpus.CURRENT
++    current = json.loads(pointer.read_bytes())
++    current["manifest_sha256"] = corpus.hashlib.sha256(raw).hexdigest()
++    pointer.write_bytes(corpus._json_bytes(current))
++    audit = corpus.audit_corpus_history_asof("val", skip_baseline=True)
++    assert audit["published_cache_verified"]
++    assert not audit["rebuild_comparison"]["passed"]
++    assert audit["rebuild_comparison"]["columns_max_abs_diff"]["ch_tr_e1"] == 1.0
++    assert not audit["passed"]
++
++
++def test_load_split_ignores_legacy_arrays_and_reuses_valid_generation(flat, monkeypatch):
++    cache = flat / "cache"
++    folder = cache / "train"
++    folder.mkdir(parents=True)
++    for col in (*load_recipe(FULL).view.columns, *load_recipe(POPLIGHT).view.columns):
++        np.save(folder / f"{col.file}.npy", np.full(30, 0.25, np.float32))
++    for name in FILES:
++        np.save(folder / f"{name}.npy", np.full(30, 77, np.float32))
++    with pytest.raises(corpus.CorpusCacheError, match=corpus.CURRENT):
++        load_input("train", "ch_tr_eo")
++
++    calls = []
++    scan = corpus._source_tables
++
++    def tracked(*args):
++        calls.append("scan")
++        return scan(*args)
++
++    monkeypatch.setattr(corpus, "_source_tables", tracked)
++    assert load_split("train", FULL, "cpu").inputs.shape == (30, 34)
++    assert load_split("train", POPLIGHT, "cpu").inputs.shape == (30, 27)
++    assert not calls
++    assert np.float16(np.log1p(np.float32(77))) == np.float16(4.355)
++    one = load_split("train", ET510, "cpu").inputs
++    assert torch.count_nonzero(one[:5, 34:]).item() == 0
++    snap = corpus.resolve_corpus_history_asof_generation("train")
++    two = load_split("train", ET510, "cpu").inputs
++    assert calls == ["scan"]
++    assert not (cache / "val").exists() and not (cache / "test").exists()
++    assert one.shape == (30, 41) and one.dtype == torch.float16
++    assert torch.isfinite(one).all() and torch.equal(one, two)
++    for i, name in enumerate(FILES, start=34):
++        raw = load_input("train", name, mmap=False)
++        torch.testing.assert_close(one[:, i], torch.from_numpy(np.log1p(raw)).half(), rtol=0, atol=0)
++        assert np.load(folder / f"{name}.npy")[0] == 77
++
++    snap.paths["ch_tr_e2"].unlink()
++    three = load_split("train", ET510, "cpu").inputs
++    assert calls == ["scan", "scan"]
++    assert corpus.resolve_corpus_history_asof_generation("train").id != snap.id
++    assert torch.equal(one, three)
++
++
++def test_interrupted_staging_and_pointer_rotation_preserve_reader_snapshot(flat, monkeypatch):
++    old = corpus.build_corpus_history_asof(("train",))["train"]
++    folder = flat / "cache" / "train"
++    pointer = (folder / corpus.CURRENT).read_bytes()
++
++    def interrupted(*args):
++        stage = args[-1]
++        assert ".tmp." in stage.name
++        (stage / "ch_tr_n.npy").touch()
++        raise RuntimeError("interrupted stage")
++
++    with monkeypatch.context() as patch:
++        patch.setattr(corpus, "_write_split", interrupted)
++        with pytest.raises(RuntimeError, match="interrupted stage"):
++            corpus.build_corpus_history_asof(("train",), overwrite=True)
++    assert (folder / corpus.CURRENT).read_bytes() == pointer
++    assert list((folder / corpus.GENERATIONS).iterdir()) == [old.paths["ch_tr_n"].parent]
++
++    # Package 2 uses a comprehension of scalar load_input calls and retains its maps.
++    mapped = [load_input("train", FILES[0])]
++    try:
++        fresh = corpus.build_corpus_history_asof(("train",), overwrite=True)["train"]
++        assert fresh.id != old.id
++        mapped.extend(load_input("train", name) for name in FILES[1:])
++        assert {Path(array.filename).parent.name for array in mapped} == {old.id}
++        paths = corpus.resolve_corpus_history_asof_paths("train")
++        assert {file.parent.name for file in paths.values()} == {fresh.id}
++        assert all(file.is_file() for file in old.paths.values())
++    finally:
++        for array in mapped:
++            array._mmap.close()
++    current = load_input("train", FILES[0])
++    try:
++        assert Path(current.filename).parent.name == fresh.id
++    finally:
++        current._mmap.close()
++
++
++def test_interprocess_writers_recheck_under_the_same_split_lock(flat, monkeypatch):
++    monkeypatch.setenv("NUMBA_NUM_THREADS", "2")
++    script = """
++import os
++import sys
++import time
++from contextlib import contextmanager
++from pathlib import Path
++from avito_ranker.features import corpus_history_asof as corpus
++
++barrier = Path(sys.argv[1])
++lock = corpus._split_lock
++
++@contextmanager
++def synchronized(folder):
++    (barrier / str(os.getpid())).touch()
++    deadline = time.monotonic() + 90
++    while len(list(barrier.iterdir())) < 2:
++        if time.monotonic() > deadline:
++            raise RuntimeError("other writer did not reach the split lock")
++        time.sleep(0.02)
++    with lock(folder):
++        yield
++
++corpus._split_lock = synchronized
++print(corpus.ensure_corpus_history_asof(("val",))["val"].id)
++"""
++    barrier = flat / "writers"
++    barrier.mkdir()
++    cmd = [sys.executable, "-c", script, str(barrier)]
++    processes = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
++    try:
++        results = [process.communicate(timeout=180) for process in processes]
++    finally:
++        for process in processes:
++            if process.poll() is None:
++                process.kill()
++                process.communicate()
++    assert [p.returncode for p in processes] == [0, 0], results
++    generation = corpus.resolve_corpus_history_asof_generation("val")
++    assert [stdout.splitlines()[-1] for stdout, _ in results] == [generation.id] * 2
++    assert sum(stdout.count("scanning strictly past") for stdout, _ in results) == 1
++
++
++@pytest.mark.parametrize("field", ["cand_fidx", "cand_off", "fidx", "M", "cand_category_id", "H",
++                                    "hist_off", "hist_category_id"])
++def test_invalid_flat_alignment_is_rejected_before_any_numba_kernel(flat, monkeypatch, field):
++    train = flat / "flat" / "train"
++    val = flat / "flat" / "val"
++    _write_flat(flat, "val", [15] * 3, [0, 1, 2], [[], [], []])
++    if field == "cand_fidx":
++        _replace_feed_column(val, pl.Series("M", [1, 1, 1]))
++        _replace_feed_column(val, pl.Series("cand_off", [0, 1, 2]))
++        for name in corpus.CANDIDATE_FILES:
++            file = val / f"{name}.npy"
++            np.save(file, np.load(file)[:3])
++        np.save(val / "cand_fidx.npy", np.array([1, 2, 0], np.int32))
++    elif field in ("cand_category_id", "hist_category_id"):
++        file = (val if field.startswith("cand_") else train) / f"{field}.npy"
++        np.save(file, np.load(file)[:-1])
++    elif field in ("H", "hist_off"):
++        values = pl.read_parquet(train / "feeds.parquet")[field].to_numpy().copy()
++        values[-1] = 999
++        _replace_feed_column(train, pl.Series(field, values))
++    else:
++        values = pl.read_parquet(val / "feeds.parquet")[field].to_numpy().copy()
++        values[0] = -1 if field == "M" else 2
++        _replace_feed_column(val, pl.Series(field, values))
++
++    def unexpected(*args):
++        pytest.fail("entered train history kernels before validating the flat layout")
++
++    monkeypatch.setattr(corpus, "_source_tables", unexpected)
++    expected = {"M": " M", "fidx": "fidx", "hist_category_id": "history arrays",
++                "cand_category_id": "candidate arrays"}.get(field, field)
++    with pytest.raises(ValueError, match=expected):
++        corpus.build_corpus_history_asof(("train", "val"))
++    assert not (flat / "cache" / "train" / corpus.CURRENT).exists()
++    assert not (flat / "cache" / "val" / corpus.CURRENT).exists()
++
++
++def test_readonly_destination_fails_before_source_scan(flat, monkeypatch):
++    folder = flat / "cache" / "val"
++    folder.mkdir(parents=True)
++
++    def readonly(*args, **kwargs):
++        raise PermissionError("read-only fixture")
++
++    def no_source(*args):
++        pytest.fail("read source inputs before testing a missing cache for writability")
++
++    monkeypatch.setattr(corpus, "NamedTemporaryFile", readonly)
++    monkeypatch.setattr(corpus, "_source_bindings", no_source)
++    with pytest.raises(PermissionError, match="cache destination.*val"):
++        corpus.ensure_corpus_history_asof(("val",))
++
++
++def test_readonly_existing_generation_can_be_reused_and_stale_one_fails(flat, monkeypatch):
++    gen = corpus.build_corpus_history_asof(("val",))["val"]
++
++    def readonly(*args, **kwargs):
++        raise PermissionError("read-only fixture")
++
++    def no_scan(*args):
++        pytest.fail("entered builder kernels for a read-only destination")
++
++    monkeypatch.setattr(corpus, "NamedTemporaryFile", readonly)
++    monkeypatch.setattr(corpus, "_source_tables", no_scan)
++    assert corpus.ensure_corpus_history_asof(("val",))["val"].id == gen.id
++    file = flat / "flat" / "val" / "cand_item_id.npy"
++    values = np.load(file)
++    values[[0, 1]] = values[[1, 0]]
++    np.save(file, values)
++    with pytest.raises(PermissionError, match="cache destination.*val"):
++        corpus.ensure_corpus_history_asof(("val",))
++
++
++@pytest.mark.parametrize("unit", ["ms", "us", "ns"])
++def test_explicit_timestamp_units_keep_same_utc_day(flat, unit):
++    folder = flat / "flat" / "train"
++    _write_flat(flat, "train", [0, 0], [11, 0], [[(10, 1, 5)], []])
++    seconds = np.array([20_000 * 86400, 20_000 * 86400 + 7200], dtype=np.int64)
++    timestamps = seconds.astype("datetime64[s]").astype(f"datetime64[{unit}]")
++    _replace_feed_column(folder, pl.Series("timestamp", timestamps))
++    corpus.build_corpus_history_asof(("train",))
++    np.testing.assert_array_equal(_read_columns("train"), np.zeros((2, 5, 7), np.float32))
++
++
++@pytest.mark.parametrize(("field", "values", "message"), [
++    ("user_id", [2**53, 2**53 + 1, None], "user_id.*null"),
++    ("user_id", [0, -1, 2**53], "user_id.*non-negative"),
++    ("feed_id", [0, None, 2], "feed_id.*null"),
++    ("feed_id", [1.0, 2.0, 3.0], "feed_id.*integer"),
++    ("timestamp", [1_730_000_000, None, 1_730_000_000], "timestamp.*null"),
++    ("timestamp", [1.73e9] * 3, "timestamp.*integer"),
++    ("timestamp", [1_730_000_000_000] * 3, "timestamp outside"),
++])
++def test_rejects_invalid_metadata_schema(flat, field, values, message):
++    _replace_feed_column(flat / "flat" / "val", pl.Series(field, values))
++    with pytest.raises(ValueError, match=message):
++        corpus.build_corpus_history_asof(("val",))
++
++
++def test_large_integer_ids_are_exact_and_nonpositive_items_are_excluded(flat):
++    a, b = 2**53, 2**53 + 1
++    _write_flat(flat, "train", [0, 1], [a, b], [[(10, 1, 5), (0, 1, 5)], [(10, 1, 5), (0, 1, 5)]])
++    train = flat / "flat" / "train"
++    val = flat / "flat" / "val"
++    np.save(train / "hist_item_id.npy", np.array([a, 0, a, -1], np.int64))
++    _replace_feed_column(val, pl.Series("user_id", [a, b, 0], dtype=pl.Int64))
++    np.save(val / "cand_item_id.npy", np.tile(np.array([a, b, 0, -1, 99], np.int64), 3))
++    corpus.build_corpus_history_asof(("val",))
++    values = _read_columns("val")
++    np.testing.assert_array_equal(values[:, :, -1], [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [2, 0, 0, 0, 0]])
++    np.testing.assert_array_equal(values[:, 0, 5], [2, 2, 4])
++    # Different large users have different sources even though the item totals above are symmetric.
++    np.save(train / "hist_item_id.npy", np.array([a, 0, b, -1], np.int64))
++    corpus.ensure_corpus_history_asof(("val",))
++    np.testing.assert_array_equal(_read_columns("val")[:, :, -1],
++                                  [[0, 1, 0, 0, 0], [1, 0, 0, 0, 0], [1, 1, 0, 0, 0]])
++
++
++@pytest.mark.parametrize("event", [0, 11])
++def test_invalid_history_event_type_rejected_before_numba(flat, monkeypatch, event):
++    file = flat / "flat" / "train" / "hist_event_type.npy"
++    values = np.load(file)
++    values[0] = event
++    np.save(file, values)
++
++    def unexpected(*args):
++        pytest.fail("invalid event type reached train history kernels")
++
++    monkeypatch.setattr(corpus, "_source_tables", unexpected)
++    with pytest.raises(ValueError, match="event_type must be in 1..10"):
++        corpus.build_corpus_history_asof(("train",))
++
++
++def test_eval_day_boundary_comes_from_source_metadata(flat):
++    _write_flat(flat, "val", [8] * 3, [0, 11, 88], [[], [], []])
++    report = corpus.audit_corpus_history_asof("val", rebuild_only=True, skip_baseline=True)
++    assert not report["passed"]
++    assert report["provenance"]["split_min_utc_day"] == report["provenance"]["train_max_utc_day"]
++    assert not report["provenance"]["split_strictly_after_train"]
++    assert "strictly after" in report["error"]
++
++
++def test_source_fingerprint_covers_version_dtype_candidate_order_and_feed_id(flat, monkeypatch):
++    folder = flat / "flat" / "val"
++    initial = corpus.corpus_source_fingerprint("val")
++    file = folder / "cand_category_id.npy"
++    values = np.load(file)
++    np.save(file, values.astype(np.int32))
++    changed_dtype = corpus.corpus_source_fingerprint("val")
++    assert changed_dtype != initial
++    np.save(file, values)
++    assert corpus.corpus_source_fingerprint("val") == initial
++    values[[0, 1]] = values[[1, 0]]
++    np.save(file, values)
++    reordered = corpus.corpus_source_fingerprint("val")
++    assert reordered != initial
++    _replace_feed_column(folder, pl.Series("feed_id", [501, 502, 503], dtype=pl.Int64))
++    new_roster = corpus.corpus_source_fingerprint("val")
++    assert new_roster != reordered
++    monkeypatch.setattr(corpus, "CORPUS_HISTORY_ASOF_VERSION", corpus.CORPUS_HISTORY_ASOF_VERSION + ".next")
++    assert corpus.corpus_source_fingerprint("val") != new_roster
++
++
++@pytest.mark.parametrize("direct", [True, False])
++def test_train_scan_and_item_index_built_once_for_three_splits(flat, monkeypatch, direct):
++    if direct:
++        _write_flat(flat, "train", [0, 3, 4, 4, 7, 8], [11, 11, 11, 0, 0, 11],
++                    [[(17 if item == BIG_ITEM else item, cat, event) for item, cat, event in rows]
++                     for rows in HISTORIES], big_item=17)
++    scan, index = corpus._source_tables, corpus._item_index
++    calls = []
++
++    def source(*args):
++        calls.append("scan")
++        return scan(*args)
++
++    def tracked_index(*args):
++        calls.append("index")
++        running, keys, days = index(*args)
++        assert running.dtype == np.int32
++        assert (len(keys) == 0) == direct
++        return running, keys, days
++
++    monkeypatch.setattr(corpus, "_source_tables", source)
++    monkeypatch.setattr(corpus, "_item_index", tracked_index)
++    corpus.build_corpus_history_asof()
++    assert calls == ["scan", "index"]
++    assert corpus.audit_corpus_history_asof("test", skip_baseline=True)["passed"]
++
++
++def test_views_match_existing_recipes():
++    base = load_recipe(FULL)
++    assert base.view == load_recipe("full_dualstream").view
++    assert load_recipe(POPLIGHT).view == load_recipe("popularity_light").view
++    et510 = load_recipe(ET510).view.columns
++    assert et510[:34] == base.view.columns
++    assert tuple(c.file for c in et510[34:]) == FILES
++    for index, column in enumerate(et510[34:]):
++        assert column.scaling == "log_count"
++        assert column.keep_raw
++        assert column.rank_and_z == (index >= 5)
++
++
++@pytest.mark.parametrize("student", [False, True], ids=["hard-label", "student"])
++@pytest.mark.parametrize(("name", "n_inputs", "n_dense", "n_params_expected"), [
++    (FULL, 34, 110, 2_293_771), (ET510, 41, 121, 2_300_129), (POPLIGHT, 27, 98, 2_286_835),
++])
++def test_w192_two_steps_and_checkpoint(tmp_path: Path, name, n_inputs, n_dense, n_params_expected, student):
++    config = load_recipe(name)
++    hard_name = "teacher_hard_label_" + name.removeprefix("full_")
++    recipe_name = f"student_{name}" if student else hard_name
++    recipe = TrainingRecipe.read(RECIPE_DIR / f"{recipe_name}.toml")
++    assert recipe.model == config
++    assert (config.d_model, config.n_heads, config.n_history_layers, config.n_blocks) == (192, 4, 1, 2)
++    assert (config.ffn_multiplier, config.dropout, config.retrieval_slots) == (2, 0.1, 16)
++    assert config.use_dual_stream_ret and config.fp32_score_arith and config.dedup_hist_dense
++    assert config.within_cat_dense and config.within_cat_f1
++    assert config.use_heavy_tail_basis and config.completep_mup
++    assert recipe.loss_type == "ovn"
++    assert recipe.softclone_alpha == config.softclone_alpha == 0.25
++    assert recipe.softclone_cos_thresh == config.softclone_cos_thresh == 0.90
++    assert not (recipe.softclone_per_positive or config.softclone_per_positive)
++    assert recipe.teacher == ("mean11" if student else None)
++    assert recipe.teacher_weight == (0.5 if student else 0.0)
++    assert recipe.holdout_feeds == (0 if student else 30_000)
++    assert config.view.n_inputs == n_inputs
++    assert config.n_dense == n_dense and config.n_heavy_tail == n_dense + 6
++    assert n_within_cat_columns(config.view) == (5 if name == POPLIGHT else 6)
++
++    torch.manual_seed(27)
++    model = Ranker(config)
++    n_params = sum(p.numel() for p in model.parameters())
++    assert n_params == n_params_expected
++    assert model._mup_output_scale == 1.0
++    assert model.cross_blocks[0].attention.q_norm is not None
++    assert model.cross_blocks[0].attention.k_norm is not None
++    batch = _make_batch(n_cand=5, n_hist=4, n_inputs=n_inputs)
++    batch.domain_mix = torch.tensor([[0.8, 0.2, 0.0], [0.2, 0.8, 0.0]])
++    batch.candidate_category[0, 1] = batch.candidate_category[0, 0]
++    batch.candidate_unit[0, 1] = batch.candidate_unit[0, 0]
++    dense = model.dense_features(batch)
++    assert dense.shape == (2, 5, config.n_dense) and torch.isfinite(dense).all()
++    model.set_dense_scaling(dense.mean((0, 1)), dense.std((0, 1)).clamp_min(0.1))
++    optimizers = build_optimizers(model, recipe.learning_rate, recipe.weight_decay)
++    adamw, muon = optimizers
++    assert isinstance(adamw, torch.optim.AdamW)
++    assert isinstance(muon, torch.optim.Muon)
++    assert len(muon.param_groups) == 2
++    # Both fixed and width-scaled matrices use the base rate at width 192.
++    assert all(group["lr"] == recipe.learning_rate for group in muon.param_groups)
++    teacher = torch.linspace(-1, 1, 10) if student else None
++    exploration = torch.tensor([0.2, 0.8])
++    model.train()
++    for _ in range(2):
++        representatives = [(p, p.detach().clone()) for p in (model.wide.weight, model.cross_blocks[0].attention.key.weight)]
++        for opt in optimizers:
++            opt.zero_grad(set_to_none=True)
++        with torch.no_grad():
++            score, pos = model(batch, dense, with_position_scores=True)
++            assert torch.isfinite(score).all() and torch.isfinite(pos).all()
++        loss = training_loss(model, batch, recipe, teacher, exploration, position_loss_weight=0.5)
++        assert torch.isfinite(loss)
++        loss.backward()
++        assert all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
++        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
++        assert torch.isfinite(norm) and norm > 0
++        for opt in optimizers:
++            opt.step()
++        assert all(torch.isfinite(p).all() for p in model.parameters())
++        assert all(not torch.equal(p, previous) for p, previous in representatives)
++    checkpoint = tmp_path / "step2.pt"
++    save_checkpoint(checkpoint, model.eval(), step=2)
++    restored = read_checkpoint(checkpoint)
++    assert restored.config == config and restored.info["step"] == 2
++    with torch.inference_mode():
++        torch.testing.assert_close(model(batch), build_ranker(restored).eval()(batch), rtol=0, atol=0)

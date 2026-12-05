@@ -1,0 +1,84 @@
+{
+  "version": 2,
+  "legacy": [
+    {
+      "revision": "e8a95ca",
+      "zip_sha256": "61c0f2d1eee21d0b4666a7cc44408970ee3153b0db103b3e324f3e864de59fb1",
+      "source": {
+        "activation_runtime.py": "6b4167140726900e322c9edd716ae9aea93d08022b749cfc5fcb1b10a5aca297",
+        "distill_io.py": "225ac8fe146a69bffea10c56e15fc0064f7075dde346dd46d47c6ce512577f24",
+        "distill_runtime.py": "615d7c6e1f37557a7e0beae024e08c26e933d72b35becc47dabb29eeff3236e6",
+        "long_runtime.py": "6e084d3ca3bccf1e93c5d62f3821f684b6d0155dac9eb80d2f8fd4a3472799b6",
+        "model.py": "1f3b75dd267d86bac825bcc65ae19292872b71fef1664eee63a4d7e11700de45",
+        "model_ext.py": "59eb1d2dbaa1f42cc88b1ef011b26618e9a8302e8bb5793df6c796fc8f3bd40e",
+        "run_distill.py": "3b4b65d170fcd9a08aeb5e05a8b435826c484218bc5c9df1ea132299355c454e",
+        "runtime.py": "aca26e4d99bedda955d9622eb8ceff993866612e500a0553989d73fc8f414c33",
+        "snapshot.py": "f71578cf2e30ec4406bb791ba43576d25bc8611009cfb325e4857a7130569325",
+        "vendor/src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "vendor/src/data.py": "a4c226f3fb33ca8b50ccfb79b6887ad6fde0c9af38cfdb771bd86b36fd0b1242",
+        "vendor/src/nn_hist.py": "db59955dec5f5a789f5fef1c77d4509f3b4d6c928a9b3c9ed53b829c78643556"
+      }
+    },
+    {
+      "revision": "ac2eb81",
+      "zip_sha256": "5680d19fd623d4ed986b5135c9f43265c824b1a9bb85dd70a12a8c3d430a93ee",
+      "source": {
+        "activation_runtime.py": "6b4167140726900e322c9edd716ae9aea93d08022b749cfc5fcb1b10a5aca297",
+        "distill_io.py": "e1ac493fcdf02b9ff38d722e8bda477b85db4839a51ba39424e2b94e4192e09d",
+        "distill_runtime.py": "615d7c6e1f37557a7e0beae024e08c26e933d72b35becc47dabb29eeff3236e6",
+        "long_runtime.py": "6e084d3ca3bccf1e93c5d62f3821f684b6d0155dac9eb80d2f8fd4a3472799b6",
+        "model.py": "1f3b75dd267d86bac825bcc65ae19292872b71fef1664eee63a4d7e11700de45",
+        "run_distill.py": "f42061423a5798a75053019cc625e14fce986cea65ef42b7eeacdef53de5590d",
+        "runtime.py": "cb2232bd4cc4351b747e70b03cddd122380273a1f6b42128e7a667f91933bbb1",
+        "snapshot.py": "146d8cd764c11e0c37f5b7c34990acd13c46ad9e8a9651acb34b1a50d23e4e74",
+        "vendor/src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "vendor/src/data.py": "a4c226f3fb33ca8b50ccfb79b6887ad6fde0c9af38cfdb771bd86b36fd0b1242",
+        "vendor/src/nn_hist.py": "db59955dec5f5a789f5fef1c77d4509f3b4d6c928a9b3c9ed53b829c78643556"
+      },
+      "recipe_defaults": {
+        "teacher_dataset": "gleb-distill-teacher-v1"
+      }
+    }
+  ],
+  "resume_v2_1": {
+    "revision": "2c57e75",
+    "zip_sha256": "a941e68733d5e49e1c3ba29045f5e630f2a018be652b8e734c50ab64674b07b1",
+    "source": {
+      "RESUME_COMPAT.json": "4323b6e5e4b4557deae6c8cbce2c0c824110d00b9312cb7671b9718f3a5e590e",
+      "activation_runtime.py": "6b4167140726900e322c9edd716ae9aea93d08022b749cfc5fcb1b10a5aca297",
+      "distill_io.py": "225ac8fe146a69bffea10c56e15fc0064f7075dde346dd46d47c6ce512577f24",
+      "distill_runtime.py": "615d7c6e1f37557a7e0beae024e08c26e933d72b35becc47dabb29eeff3236e6",
+      "long_runtime.py": "6e084d3ca3bccf1e93c5d62f3821f684b6d0155dac9eb80d2f8fd4a3472799b6",
+      "model.py": "1f3b75dd267d86bac825bcc65ae19292872b71fef1664eee63a4d7e11700de45",
+      "model_ext.py": "59eb1d2dbaa1f42cc88b1ef011b26618e9a8302e8bb5793df6c796fc8f3bd40e",
+      "resume_support.py": "4018482b44760456485ea8e09296c8c1da1c879d104c79567b6e590992d435b1",
+      "run_distill.py": "3b4b65d170fcd9a08aeb5e05a8b435826c484218bc5c9df1ea132299355c454e",
+      "runtime.py": "4570dd59f2c4681a406322ea16099995083e4151575964b6d7519da5d6490f6e",
+      "snapshot.py": "67a3540b246bfe6fed0aa266d9f2ec7a7269f2ab4b4f33f4552cf6c7245f5dac",
+      "vendor/src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "vendor/src/data.py": "a4c226f3fb33ca8b50ccfb79b6887ad6fde0c9af38cfdb771bd86b36fd0b1242",
+      "vendor/src/nn_hist.py": "db59955dec5f5a789f5fef1c77d4509f3b4d6c928a9b3c9ed53b829c78643556"
+    }
+  },
+  "student_v3": {
+    "revision": "student-v3",
+    "zip_sha256": "19c290032718cd8114eed3b02fecd44b491adafe4c0244d8355fa149c1870e9d",
+    "source": {
+      "RESUME_COMPAT.json": "e7890febd8ccb69356519283570fba30a4704383210d5db6f0fc2c9f1a489ae8",
+      "activation_runtime.py": "6b4167140726900e322c9edd716ae9aea93d08022b749cfc5fcb1b10a5aca297",
+      "distill_io.py": "225ac8fe146a69bffea10c56e15fc0064f7075dde346dd46d47c6ce512577f24",
+      "distill_runtime.py": "615d7c6e1f37557a7e0beae024e08c26e933d72b35becc47dabb29eeff3236e6",
+      "kd_loss.py": "c522fa82729689bfa1ff0a3849eb4565142f15e8b2ae96e5d22066b1f9cfffba",
+      "long_runtime.py": "6e084d3ca3bccf1e93c5d62f3821f684b6d0155dac9eb80d2f8fd4a3472799b6",
+      "model.py": "1f3b75dd267d86bac825bcc65ae19292872b71fef1664eee63a4d7e11700de45",
+      "model_ext.py": "59eb1d2dbaa1f42cc88b1ef011b26618e9a8302e8bb5793df6c796fc8f3bd40e",
+      "resume_support.py": "dbb39fd7e71a4e94030ac839c9102d4e6c65f8e34a8120a2b37ece768c6b81fe",
+      "run_distill.py": "82f4076f795239d1617d5fb3e16bf7ad2f918284de345abca63d4709fe092a05",
+      "runtime.py": "434aef10a31135da1dafc0718702d1775c0a10bac34ffe32a6eb9d02ba4a1570",
+      "snapshot.py": "67a3540b246bfe6fed0aa266d9f2ec7a7269f2ab4b4f33f4552cf6c7245f5dac",
+      "vendor/src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "vendor/src/data.py": "a4c226f3fb33ca8b50ccfb79b6887ad6fde0c9af38cfdb771bd86b36fd0b1242",
+      "vendor/src/nn_hist.py": "db59955dec5f5a789f5fef1c77d4509f3b4d6c928a9b3c9ed53b829c78643556"
+    }
+  }
+}

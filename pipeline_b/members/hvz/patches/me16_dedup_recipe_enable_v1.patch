@@ -1,0 +1,13 @@
+diff --git a/configs/recipes/model_full_dualstream.toml b/configs/recipes/model_full_dualstream.toml
+index 8a52176..ce251ab 100644
+--- a/configs/recipes/model_full_dualstream.toml
++++ b/configs/recipes/model_full_dualstream.toml
+@@ -14,6 +14,8 @@ use_dual_stream_ret = true
+ fp32_score_arith = true
+ dedup_hist_dense = true
+ within_cat_dense = true
++dedup_dense_full = true
++retrieval_mode = "multievent"
+ 
+ [view]
+ # One entry per pre-computed input, in the column order of the dense block.

@@ -1,0 +1,1648 @@
+diff --git a/avito_ranker/model/__init__.py b/avito_ranker/model/__init__.py
+index 5f37ed6..7051880 100644
+--- a/avito_ranker/model/__init__.py
++++ b/avito_ranker/model/__init__.py
+@@ -17,6 +17,7 @@ from avito_ranker.model.config import RankerConfig, load_recipe
+ from avito_ranker.model.dense import (
+     LAG_FEATURE_DIM,
+     LAG_INF_DAYS,
++    HeavyTailBasis,
+     LagCondFiLM,
+     dense_features,
+     dense_statistics,
+@@ -30,6 +31,7 @@ __all__ = [
+     "LAG_INF_DAYS",
+     "Batch",
+     "Checkpoint",
++    "HeavyTailBasis",
+     "InputColumn",
+     "InputView",
+     "LagCondFiLM",
+diff --git a/avito_ranker/model/blocks.py b/avito_ranker/model/blocks.py
+index 881ec81..1c7c04e 100644
+--- a/avito_ranker/model/blocks.py
++++ b/avito_ranker/model/blocks.py
+@@ -138,7 +138,15 @@ class GatedAttention(nn.Module):
+     content space.
+     """
+ 
+-    def __init__(self, d: int, n_heads: int, dropout: float, gate_stream: int, similarity_bias: bool = False):
++    def __init__(
++        self,
++        d: int,
++        n_heads: int,
++        dropout: float,
++        gate_stream: int,
++        similarity_bias: bool = False,
++        qk_rmsnorm: bool = False,
++    ):
+         super().__init__()
+         self.n_heads = n_heads
+         self.dropout = dropout
+@@ -154,6 +162,13 @@ class GatedAttention(nn.Module):
+             self.gate = nn.Linear(d, d)
+         if similarity_bias:
+             self.similarity_scale = nn.Parameter(torch.linspace(0.0, 8.0, n_heads))
++        if qk_rmsnorm:
++            head_dim = d // n_heads
++            self.q_norm: nn.RMSNorm | None = nn.RMSNorm(head_dim, eps=1e-6)
++            self.k_norm: nn.RMSNorm | None = nn.RMSNorm(head_dim, eps=1e-6)
++        else:
++            self.q_norm = None
++            self.k_norm = None
+ 
+     def forward(self, x: Tensor, context: Tensor, context_mask: Tensor, bias: Tensor | None = None) -> Tensor:
+         """Attend from ``x`` [B, N, D] to ``context`` [B, K, D].
+@@ -169,6 +184,11 @@ class GatedAttention(nn.Module):
+         q = self.query(x).view(B, N, h, D // h).transpose(1, 2)
+         k = self.key(context).view(B, K, h, D // h).transpose(1, 2)
+         v = self.value(context).view(B, K, h, D // h).transpose(1, 2)
++        if self.q_norm is not None and self.k_norm is not None:
++            q_dtype, k_dtype = q.dtype, k.dtype
++            with full_precision(q):
++                q = self.q_norm(q.float()).to(q_dtype)
++                k = self.k_norm(k.float()).to(k_dtype)
+         dropout_p = self.dropout if self.training else 0.0
+         if isinstance(bias, _SparsePeerBias):
+             out = F.scaled_dot_product_attention(
+@@ -201,12 +221,24 @@ class TransformerBlock(nn.Module):
+     trained members.
+     """
+ 
+-    def __init__(self, d: int, n_heads: int, dropout: float, ffn_multiplier: int, gate_stream: int,
+-                 similarity_bias: bool = False):
++    def __init__(
++        self,
++        d: int,
++        n_heads: int,
++        dropout: float,
++        ffn_multiplier: int,
++        gate_stream: int,
++        similarity_bias: bool = False,
++        residual_scale: float = 1.0,
++        qk_rmsnorm: bool = False,
++    ):
+         super().__init__()
++        self.residual_scale = float(residual_scale)
+         self.norm_query = nn.LayerNorm(d)
+         self.norm_context = nn.LayerNorm(d)
+-        self.attention = GatedAttention(d, n_heads, dropout, gate_stream, similarity_bias)
++        self.attention = GatedAttention(
++            d, n_heads, dropout, gate_stream, similarity_bias=similarity_bias, qk_rmsnorm=qk_rmsnorm,
++        )
+         self.norm_ffn = nn.LayerNorm(d)
+         self.ffn = nn.Sequential(nn.Linear(d, ffn_multiplier * d), nn.GELU(), nn.Dropout(dropout),
+                                  nn.Linear(ffn_multiplier * d, d))
+@@ -216,8 +248,10 @@ class TransformerBlock(nn.Module):
+                 bias: Tensor | None = None) -> Tensor:
+         query = self.norm_query(x)
+         keys = query if context is None else self.norm_context(context)
+-        x = x + self.dropout(self.attention(query, keys, context_mask, bias))
+-        return x + self.dropout(self.ffn(self.norm_ffn(x)))
++        attn_out = self.dropout(self.attention(query, keys, context_mask, bias))
++        x = x + (attn_out if self.residual_scale == 1.0 else self.residual_scale * attn_out)
++        ffn_out = self.dropout(self.ffn(self.norm_ffn(x)))
++        return x + (ffn_out if self.residual_scale == 1.0 else self.residual_scale * ffn_out)
+ 
+ 
+ class HistoryRetrieval(nn.Module):
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 14cb1e2..02f4854 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -1,6 +1,7 @@
+ """Model hyper-parameters and the recipe files that hold them."""
+ from __future__ import annotations
+ 
++import math
+ import tomllib
+ from dataclasses import dataclass, replace
+ from pathlib import Path
+@@ -15,18 +16,34 @@ from avito_ranker.model.inputs import InputView
+ from avito_ranker.paths import recipe_dir
+ 
+ WITHIN_CAT_NUMERIC_INDICES = (0, 1, 3, 4)
++WITHIN_CAT_NUMERIC_INDICES_NO_F1 = (1, 3, 4)
+ WITHIN_CAT_POP_FILES = ("seq_cv_pop", "it_hist_all_luo", "xp_imp_c50")
++HEAVY_TAIL_EXTRA_FEATURES = 6  # -log(1 - clip(f1..f5, 0, 1 - 1e-5)) [5] + (f2 == 0) [1]
+ 
+ 
+-def n_within_cat_columns(view: InputView) -> int:
++def n_within_cat_columns(view: InputView, *, include_f1: bool = True) -> int:
+     """Count within-category z-score columns added from in-batch numeric & pop view inputs."""
+     n_pop = sum(1 for col in view.columns if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence")
+-    return len(WITHIN_CAT_NUMERIC_INDICES) + n_pop
++    indices = WITHIN_CAT_NUMERIC_INDICES if include_f1 else WITHIN_CAT_NUMERIC_INDICES_NO_F1
++    return len(indices) + n_pop
+ 
+ # Sizes fixed by the data (defined in avito_ranker.data.flatten).
+ EMBEDDING_DIM = 128    # content embeddings of items and of the user
+-__all__ = ["EMBEDDING_DIM", "MAX_HISTORY", "N_CATEGORIES", "N_COMPUTED_COLUMNS", "N_EVENT_SOURCES", "N_EVENT_TYPES",
+-           "RankerConfig", "WITHIN_CAT_NUMERIC_INDICES", "WITHIN_CAT_POP_FILES", "load_recipe", "n_within_cat_columns"]
++__all__ = [
++    "EMBEDDING_DIM",
++    "HEAVY_TAIL_EXTRA_FEATURES",
++    "MAX_HISTORY",
++    "N_CATEGORIES",
++    "N_COMPUTED_COLUMNS",
++    "N_EVENT_SOURCES",
++    "N_EVENT_TYPES",
++    "RankerConfig",
++    "WITHIN_CAT_NUMERIC_INDICES",
++    "WITHIN_CAT_NUMERIC_INDICES_NO_F1",
++    "WITHIN_CAT_POP_FILES",
++    "load_recipe",
++    "n_within_cat_columns",
++]
+ 
+ # Columns of the dense block that the model computes from the raw feed
+ # (avito_ranker.model.dense lists them).
+@@ -59,18 +76,44 @@ class RankerConfig:
+     fp32_score_arith: bool = False
+     dedup_hist_dense: bool = False
+     within_cat_dense: bool = False
++    within_cat_f1: bool = True
+     softclone_alpha: float = 1.0
++    softclone_cos_thresh: float = 0.90
++    softclone_per_positive: bool = False
++    use_heavy_tail_basis: bool = False
++    completep_mup: bool = False
++    mup_base_d_model: int = 192
++    mup_base_n_blocks: int = 2
+ 
+     def __post_init__(self) -> None:
+         if not (0.0 < self.softclone_alpha <= 1.0):
+             raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
++        if not (math.isfinite(self.softclone_cos_thresh) and -1.0 <= self.softclone_cos_thresh <= 1.0):
++            raise ValueError(f"softclone_cos_thresh must be in [-1, 1], got {self.softclone_cos_thresh!r}")
++        if self.mup_base_d_model <= 0 or self.mup_base_n_blocks <= 0:
++            raise ValueError("mup_base_d_model and mup_base_n_blocks must be > 0")
++
++    @property
++    def heavy_tail_basis(self) -> bool:
++        """Backward-compatible alias for ``use_heavy_tail_basis``."""
++        return self.use_heavy_tail_basis
++
++    @property
++    def use_completep_mup(self) -> bool:
++        """Backward-compatible alias for ``completep_mup``."""
++        return self.completep_mup
+ 
+     @property
+     def n_dense(self) -> int:
+-        """Width of the dense block: 104 baseline (110 with within_cat_dense), 93 for popularity-light."""
+-        extra = n_within_cat_columns(self.view) if self.within_cat_dense else 0
++        """Width of the dense block: 104 baseline (110 with within_cat_dense, 109 if within_cat_f1=False), 93 for popularity-light."""
++        extra = n_within_cat_columns(self.view, include_f1=self.within_cat_f1) if self.within_cat_dense else 0
+         return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra
+ 
++    @property
++    def n_heavy_tail(self) -> int:
++        """Width of the optional pre-clamp FP32 heavy-tail basis (0 when disabled)."""
++        return self.n_dense + HEAVY_TAIL_EXTRA_FEATURES if self.use_heavy_tail_basis else 0
++
+     def with_finetune_extras(self, n_extras: int) -> RankerConfig:
+         """The same model with the fine-tune branch for ``n_extras`` inputs."""
+         return replace(self, n_finetune_extras=n_extras)
+@@ -82,7 +125,17 @@ class RankerConfig:
+     @classmethod
+     def from_dict(cls, table: dict) -> RankerConfig:
+         """Build a config from the ``model`` and ``view`` tables of a recipe or a checkpoint."""
+-        return cls(view=InputView.from_rows(table["view"]["inputs"]), **table["model"])
++        model_dict = dict(table["model"])
++        if "heavy_tail_basis" in model_dict:
++            ht = bool(model_dict.pop("heavy_tail_basis"))
++            model_dict.setdefault("use_heavy_tail_basis", ht)
++        if "use_completep_mup" in model_dict:
++            mup = bool(model_dict.pop("use_completep_mup"))
++            model_dict.setdefault("completep_mup", mup)
++        if "softclone_cos_threshold" in model_dict:
++            ct = float(model_dict.pop("softclone_cos_threshold"))
++            model_dict.setdefault("softclone_cos_thresh", ct)
++        return cls(view=InputView.from_rows(table["view"]["inputs"]), **model_dict)
+ 
+     def to_dict(self) -> dict:
+         """The config as plain dictionaries, in the layout of a recipe file."""
+@@ -110,8 +163,22 @@ class RankerConfig:
+             model["dedup_hist_dense"] = True
+         if self.within_cat_dense:
+             model["within_cat_dense"] = True
++        if not self.within_cat_f1:
++            model["within_cat_f1"] = False
+         if self.softclone_alpha != 1.0:
+             model["softclone_alpha"] = float(self.softclone_alpha)
++        if self.softclone_cos_thresh != 0.90:
++            model["softclone_cos_thresh"] = float(self.softclone_cos_thresh)
++        if self.softclone_per_positive:
++            model["softclone_per_positive"] = True
++        if self.use_heavy_tail_basis:
++            model["use_heavy_tail_basis"] = True
++        if self.completep_mup:
++            model["completep_mup"] = True
++        if self.mup_base_d_model != 192:
++            model["mup_base_d_model"] = self.mup_base_d_model
++        if self.mup_base_n_blocks != 2:
++            model["mup_base_n_blocks"] = self.mup_base_n_blocks
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 01e5d43..c06475a 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -36,16 +36,22 @@ import torch
+ from torch import Tensor, nn
+ 
+ from avito_ranker.model.batch import Batch
++from avito_ranker.model.blocks import full_precision
+ from avito_ranker.model.config import (
++    HEAVY_TAIL_EXTRA_FEATURES,
+     N_COMPUTED_COLUMNS,
+     N_EVENT_TYPES,
+     WITHIN_CAT_NUMERIC_INDICES,
++    WITHIN_CAT_NUMERIC_INDICES_NO_F1,
+     WITHIN_CAT_POP_FILES,
+ )
+ from avito_ranker.model.inputs import InputView
+ 
+ LAG_FEATURE_DIM = 3
+ LAG_INF_DAYS = 30.0  # finite code for L = inf -> log1p(30.0)
++HEAVY_TAIL_CLAMP = 6.0
++HEAVY_TAIL_ABS_CAP = 1e4
++QUANTILE_UNWARP_EPS = 1e-5
+ 
+ 
+ def encode_lag_features(lag_days: Tensor, is_inf: Tensor | None = None,
+@@ -107,6 +113,63 @@ class LagCondFiLM(nn.Module):
+         out = self.net(cond)
+         return torch.split(out, [self.n_dense, self.n_dense, self.d_model, self.d_model], dim=-1)
+ 
++
++class HeavyTailBasis(nn.Module):
++    """Zero-initialised FP32 pre-clamp heavy-tail & quantile-unwarping basis.
++
++    Captures pre-clamp standardised ``z_raw = (dense - mean) / std`` before the
++    ``[-6, 6]`` truncation in ``Ranker.forward`` and builds:
++
++    * ``sign(z) * log1p(max(|z| - 6, 0))`` across all ``n_dense`` columns;
++    * ``-log(1 - clip(f1..f5, 0, 1 - 1e-5))`` quantile tail unwarping;
++    * ``(f2 == 0)`` explicit zero-spike indicator (distinct from ``NaN``).
++
++    Both the token residual MLP output layer and the linear wide projection start
++    at exact zero, guaranteeing ``step0_diff === 0.0`` at initialisation.
++    """
++
++    def __init__(self, n_dense: int, d_model: int):
++        super().__init__()
++        self.n_dense = n_dense
++        self.d_model = d_model
++        self.in_features = n_dense + HEAVY_TAIL_EXTRA_FEATURES
++        self.mlp = nn.Sequential(
++            nn.Linear(self.in_features, d_model),
++            nn.GELU(),
++            nn.Linear(d_model, d_model),
++        )
++        nn.init.zeros_(self.mlp[2].weight)
++        nn.init.zeros_(self.mlp[2].bias)
++        self.wide = nn.Linear(self.in_features, 1)
++        nn.init.zeros_(self.wide.weight)
++        nn.init.zeros_(self.wide.bias)
++
++    @staticmethod
++    def encode(z_raw: Tensor, candidate_numeric: Tensor) -> Tensor:
++        """Build finite FP32 heavy-tail basis ``[B, M, n_dense + 6]``."""
++        with full_precision(z_raw):
++            z_clean = torch.nan_to_num(
++                z_raw.float(), nan=0.0, posinf=HEAVY_TAIL_ABS_CAP, neginf=-HEAVY_TAIL_ABS_CAP
++            )
++            tail_z = z_clean.sign() * torch.log1p((z_clean.abs() - HEAVY_TAIL_CLAMP).clamp_min(0.0))
++
++            num_f32 = candidate_numeric.float()
++            num_clean = torch.nan_to_num(num_f32, nan=0.0, posinf=1.0, neginf=0.0)
++            unwarped_f = -torch.log((1.0 - num_clean.clamp_min(0.0)).clamp_min(QUANTILE_UNWARP_EPS))
++
++            f2_raw = num_f32[..., 1]
++            f2_zero = (torch.isfinite(f2_raw) & (f2_raw == 0.0)).float()[..., None]
++            return torch.cat([tail_z, unwarped_f, f2_zero], dim=-1)
++
++    def token_residual(self, ht_features: Tensor, dtype: torch.dtype) -> Tensor:
++        """Zero-init candidate token residual ``[B, M, d_model]``."""
++        return self.mlp(ht_features).to(dtype)
++
++    def wide_score(self, ht_features: Tensor) -> Tensor:
++        """Zero-init FP32 linear wide score contribution ``[B, M]``."""
++        with full_precision(ht_features):
++            return self.wide(ht_features.float()).squeeze(-1)
++
+ if TYPE_CHECKING:  # the loader imports this package, so the import is for type checkers only
+     from avito_ranker.data.loader import SplitTensors
+ 
+@@ -218,10 +281,11 @@ def _within_cat_zscore(x: Tensor, same_cat: Tensor, cat_count: Tensor, valid_mul
+     return torch.where(valid_multi, z, torch.zeros_like(z))
+ 
+ 
+-def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
++def _within_cat_columns(batch: Batch, view: InputView, *, include_f1: bool = True) -> list[Tensor]:
+     """Within-category z-scores from existing in-batch tensors (zero extra parquet I/O).
+ 
+-    Uses numeric features ``f1, f2, f4, f5`` and whichever popularity inputs exist
++    Uses numeric features ``f1, f2, f4, f5`` (or ``f2, f4, f5`` when ``include_f1=False``
++    for ``s990``/``s996`` 109-column compatibility) and whichever popularity inputs exist
+     in ``view`` (raw competition parquets/batches contain no ``price`` column).
+     """
+     mask = batch.candidate_mask
+@@ -229,8 +293,9 @@ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+     same_cat = ((cat[:, :, None] == cat[:, None, :]) & mask[:, :, None] & mask[:, None, :]).float()
+     cat_count = same_cat.sum(-1)
+     valid_multi = mask & (cat_count > 1.0)
++    indices = WITHIN_CAT_NUMERIC_INDICES if include_f1 else WITHIN_CAT_NUMERIC_INDICES_NO_F1
+     cols = [_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi)
+-            for idx in WITHIN_CAT_NUMERIC_INDICES]
++            for idx in indices]
+     for col_idx, col in enumerate(view.columns):
+         if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence":
+             cols.append(_within_cat_zscore(batch.inputs[..., col_idx], same_cat, cat_count, valid_multi))
+@@ -239,7 +304,8 @@ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+ 
+ @torch.no_grad()
+ def dense_features(batch: Batch, view: InputView, *,
+-                   dedup_hist: bool = False, within_cat: bool = False) -> Tensor:
++                   dedup_hist: bool = False, within_cat: bool = False,
++                   within_cat_f1: bool = True) -> Tensor:
+     """Return the dense block of a batch, float32 ``[B, M, n_dense]``.
+ 
+     The values are raw: the ranker standardises them with statistics stored in
+@@ -288,7 +354,7 @@ def dense_features(batch: Batch, view: InputView, *,
+     assert block.shape[-1] == N_COMPUTED_COLUMNS
+     parts = [block, _view_columns(batch.inputs, view, mask, weight, count)]
+     if within_cat:
+-        parts.append(torch.stack(_within_cat_columns(batch, view), -1))
++        parts.append(torch.stack(_within_cat_columns(batch, view, include_f1=within_cat_f1), -1))
+     block = torch.cat(parts, -1)
+     return torch.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
+ 
+@@ -296,7 +362,7 @@ def dense_features(batch: Batch, view: InputView, *,
+ @torch.no_grad()
+ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView, n_batches: int = 40,
+                      seed: int = 0, *, dedup_hist: bool = False,
+-                     within_cat: bool = False) -> tuple[Tensor, Tensor]:
++                     within_cat: bool = False, within_cat_f1: bool = True) -> tuple[Tensor, Tensor]:
+     """Mean and standard deviation of every dense column over the real candidates of a sample of batches.
+ 
+     A new model is given these numbers once, before training, and keeps them in
+@@ -308,7 +374,9 @@ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView,
+     total = total_squares = n_rows = 0
+     for feeds in plan:
+         batch = split.gather(feeds)
+-        rows = dense_features(batch, view, dedup_hist=dedup_hist, within_cat=within_cat)[batch.candidate_mask].double()
++        rows = dense_features(
++            batch, view, dedup_hist=dedup_hist, within_cat=within_cat, within_cat_f1=within_cat_f1,
++        )[batch.candidate_mask].double()
+         total = total + rows.sum(0)
+         total_squares = total_squares + (rows ** 2).sum(0)
+         n_rows += rows.shape[0]
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index f5e33e1..d4b4707 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -53,7 +53,7 @@ from avito_ranker.model.config import (
+     N_EVENT_TYPES,
+     RankerConfig,
+ )
+-from avito_ranker.model.dense import LagCondFiLM, dense_features
++from avito_ranker.model.dense import HeavyTailBasis, LagCondFiLM, dense_features
+ 
+ PRODUCTION_ORDER, RANDOM_ORDER, VALIDATION_DAYS = 0, 1, 2  # rows of the domain embedding
+ 
+@@ -102,18 +102,45 @@ class Ranker(nn.Module):
+ 
+         # Side streams 2, 4, .. belonged to a construction step whose draws were
+         # discarded, so the gates of the attention blocks use 3, 5, 7, ..
++        hist_res_scale = 1.0 / max(config.n_history_layers, 1) if config.completep_mup else 1.0
++        cand_res_scale = (
++            config.mup_base_n_blocks / max(config.n_blocks, 1) if config.completep_mup else 1.0
++        )
++        use_qk_norm = config.completep_mup
+         gate_streams = iter(range(3, 3 + 2 * (config.n_history_layers + 2 * config.n_blocks), 2))
+         self.history_encoder = nn.ModuleList(
+-            TransformerBlock(**block, gate_stream=next(gate_streams)) for _ in range(config.n_history_layers))
++            TransformerBlock(
++                **block,
++                gate_stream=next(gate_streams),
++                residual_scale=hist_res_scale,
++                qk_rmsnorm=use_qk_norm,
++            )
++            for _ in range(config.n_history_layers)
++        )
+         self.cross_blocks = nn.ModuleList(
+-            TransformerBlock(**block, gate_stream=next(gate_streams), similarity_bias=True)
+-            for _ in range(config.n_blocks))
++            TransformerBlock(
++                **block,
++                gate_stream=next(gate_streams),
++                similarity_bias=True,
++                residual_scale=cand_res_scale,
++                qk_rmsnorm=use_qk_norm,
++            )
++            for _ in range(config.n_blocks)
++        )
+         self.set_blocks = nn.ModuleList(
+-            TransformerBlock(**block, gate_stream=next(gate_streams)) for _ in range(config.n_blocks))
++            TransformerBlock(
++                **block,
++                gate_stream=next(gate_streams),
++                residual_scale=cand_res_scale,
++                qk_rmsnorm=use_qk_norm,
++            )
++            for _ in range(config.n_blocks)
++        )
+ 
+         self.head = _score_head(d)
+         self.position_head = _score_head(d)
+         self.wide = nn.Linear(n_dense, 1)
++        self._mup_output_scale: float = config.mup_base_d_model / d if config.completep_mup else 1.0
+ 
+         self.finetune_mlp = None
+         if config.n_finetune_extras:
+@@ -147,6 +174,11 @@ class Ranker(nn.Module):
+             with side_stream(99):
+                 self.lag_cond = LagCondFiLM(n_dense=n_dense, d_model=d)
+ 
++        self.heavy_tail: HeavyTailBasis | None = None
++        if config.use_heavy_tail_basis:
++            with side_stream(104):
++                self.heavy_tail = HeavyTailBasis(n_dense=n_dense, d_model=d)
++
+     def set_dense_scaling(self, mean: Tensor, std: Tensor) -> None:
+         """Store the mean and standard deviation used to standardise the dense block."""
+         self.dense_mean.copy_(mean)
+@@ -169,6 +201,7 @@ class Ranker(nn.Module):
+             self.config.view,
+             dedup_hist=self.config.dedup_hist_dense,
+             within_cat=self.config.within_cat_dense,
++            within_cat_f1=self.config.within_cat_f1,
+         )
+ 
+     def _domain_vector(self, batch: Batch) -> Tensor:
+@@ -209,7 +242,14 @@ class Ranker(nn.Module):
+         """
+         if dense is None:
+             dense = self.dense_features(batch)
+-        dense = ((dense - self.dense_mean) / self.dense_std).clamp(-6, 6)
++        ht_features: Tensor | None = None
++        if self.heavy_tail is not None:
++            with full_precision(dense):
++                z_raw = (dense.float() - self.dense_mean.float()) / self.dense_std.float()
++                ht_features = self.heavy_tail.encode(z_raw, batch.candidate_numeric)
++                dense = z_raw.clamp(-6, 6).to(dense.dtype)
++        else:
++            dense = ((dense - self.dense_mean) / self.dense_std).clamp(-6, 6)
+         gamma_hidden = beta_hidden = None
+         if self.lag_cond is not None:
+             if batch.lag_features is None:
+@@ -222,6 +262,8 @@ class Ranker(nn.Module):
+         token = self.candidate_content(torch.cat([candidate, candidate * user[:, None, :]], -1))
+         token = token + self.category(batch.candidate_category) + self.dense_mlp(dense) \
+             + batch.candidate_no_embedding[..., None].float() * self.candidate_missing_vector
++        if self.heavy_tail is not None and ht_features is not None:
++            token = token + self.heavy_tail.token_residual(ht_features, token.dtype)
+         token = self.candidate_norm(token)
+         domain = self._domain_vector(batch)
+         token = token + domain
+@@ -313,14 +355,23 @@ class Ranker(nn.Module):
+         # Moving the heads to float32 took an early model from 0.3705 to 0.3736
+         # validation NDCG.
+         with full_precision(token):
+-            score = self.head(token.float()).squeeze(-1) + self.wide(dense.float()).squeeze(-1)
++            head_score = self.head(token.float()).squeeze(-1)
++            if self._mup_output_scale != 1.0:
++                head_score = head_score * self._mup_output_scale
++            score = head_score + self.wide(dense.float()).squeeze(-1)
++            if self.heavy_tail is not None and ht_features is not None:
++                score = score + self.heavy_tail.wide_score(ht_features)
+             pos_score = (
+                 self.position_head(token.float()).squeeze(-1)
+                 if with_position_scores and self.config.fp32_score_arith
+                 else None
+             )
++            if pos_score is not None and self._mup_output_scale != 1.0:
++                pos_score = pos_score * self._mup_output_scale
+         if with_position_scores:
+             if pos_score is None:
+                 pos_score = self.position_head(token).squeeze(-1).float()
++                if self._mup_output_scale != 1.0:
++                    pos_score = pos_score * self._mup_output_scale
+             return score.float(), pos_score.float()
+         return score.float()
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index e695e89..3e7c646 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -578,6 +578,9 @@ def clean_fm_loss(
+     loss_type: str = "listwise",
+     *,
+     softclone_alpha: float = 1.0,
++    softclone_cos_threshold: float = 0.90,
++    softclone_cos_thresh: float | None = None,
++    softclone_per_positive: bool = False,
+     candidate_unit: Tensor | None = None,
+     candidate_category: Tensor | None = None,
+     candidate_no_embedding: Tensor | None = None,
+@@ -608,6 +611,9 @@ def clean_fm_loss(
+             clicks,
+             mask,
+             softclone_alpha=softclone_alpha,
++            softclone_cos_threshold=softclone_cos_threshold,
++            softclone_cos_thresh=softclone_cos_thresh,
++            softclone_per_positive=softclone_per_positive,
+             candidate_unit=candidate_unit,
+             candidate_category=candidate_category,
+             candidate_no_embedding=candidate_no_embedding,
+@@ -640,6 +646,8 @@ def clean_fm_step_loss(
+     generator: torch.Generator | None = None,
+     loss_type: str = "listwise",
+     softclone_alpha: float = 1.0,
++    softclone_cos_thresh: float = 0.90,
++    softclone_per_positive: bool = False,
+ ) -> tuple[Tensor, Batch, Tensor]:
+     """Run one full Clean Online Function Matching training loss step.
+ 
+@@ -682,6 +690,8 @@ def clean_fm_step_loss(
+         allow_no_click_kl=fm_applied,
+         loss_type=loss_type,
+         softclone_alpha=softclone_alpha,
++        softclone_cos_thresh=softclone_cos_thresh,
++        softclone_per_positive=softclone_per_positive,
+         candidate_unit=sub_batch.candidate_unit,
+         candidate_category=sub_batch.candidate_category,
+         candidate_no_embedding=sub_batch.candidate_no_embedding,
+diff --git a/avito_ranker/training/finetune.py b/avito_ranker/training/finetune.py
+index 6314194..3e23731 100644
+--- a/avito_ranker/training/finetune.py
++++ b/avito_ranker/training/finetune.py
+@@ -266,6 +266,8 @@ def train_fold_model(checkpoint: Checkpoint, val: SplitTensors, training_feeds:
+                     batch.target,
+                     batch.candidate_mask,
+                     softclone_alpha=recipe.softclone_alpha,
++                    softclone_cos_thresh=checkpoint.config.softclone_cos_thresh,
++                    softclone_per_positive=checkpoint.config.softclone_per_positive,
+                     candidate_unit=batch.candidate_unit,
+                     candidate_category=batch.candidate_category,
+                     candidate_no_embedding=batch.candidate_no_embedding,
+diff --git a/avito_ranker/training/loss.py b/avito_ranker/training/loss.py
+index 142a198..80b4da8 100644
+--- a/avito_ranker/training/loss.py
++++ b/avito_ranker/training/loss.py
+@@ -114,19 +114,26 @@ def _per_feed_ovn_loss(
+     candidate_category: Tensor | None = None,
+     candidate_no_embedding: Tensor | None = None,
+     softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++    softclone_cos_thresh: float | None = None,
++    softclone_per_positive: bool = False,
+ ) -> tuple[Tensor, Tensor]:
+     """Per-feed Multi-Positive One-vs-Negatives (OvN) loss and active-feed mask.
+ 
+     Each positive competes only against negative candidates in its feed
+     (``softplus(logsumexp(N) - s_p)``), eliminating inter-positive competition
+     on multi-click feeds while matching softmax cross-entropy on 1-click feeds.
+-    When ``softclone_alpha < 1.0``, non-clicked same-category clones of any
+-    clicked positive (fp32 cosine > ``softclone_cos_threshold``) are downweighted
+-    by ``softclone_alpha`` inside ``logsumexp(N)``.
++    When ``softclone_alpha < 1.0``, non-clicked same-category clones (fp32 cosine
++    > ``eff_thresh``) are downweighted by ``softclone_alpha`` inside ``logsumexp(N)``:
++    either feed-wide across any clicked positive (``softclone_per_positive=False``,
++    exact Stack C parity) or individually per clicked positive (``softclone_per_positive=True``,
++    eliminating cross-click bleed in multi-click feeds).
+     Feeds with ``|P| = 0`` or ``|N| = 0`` receive zero loss and zero gradient.
+     """
+     if not (0.0 < softclone_alpha <= 1.0):
+         raise ValueError(f"softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
++    eff_thresh = float(softclone_cos_threshold if softclone_cos_thresh is None else softclone_cos_thresh)
++    if not (math.isfinite(eff_thresh) and -1.0 <= eff_thresh <= 1.0):
++        raise ValueError(f"softclone_cos_thresh must be in [-1, 1], got {eff_thresh!r}")
+     s = torch.where(mask, scores.float(), torch.zeros_like(scores, dtype=torch.float32))
+     t = torch.where(mask, targets.float().clamp_min(0.0), torch.zeros_like(targets, dtype=torch.float32))
+     pos_mask = mask & (t > 0)
+@@ -135,6 +142,45 @@ def _per_feed_ovn_loss(
+     has_neg = neg_mask.any(dim=1)
+     active = has_pos & has_neg
+ 
++    if softclone_alpha < 1.0 and softclone_per_positive:
++        if candidate_unit is None or candidate_category is None:
++            raise ValueError("softclone_alpha < 1.0 requires candidate_unit and candidate_category")
++        with full_precision(scores), tf32_matmul(False):
++            pos_b, pos_p = pos_mask.nonzero(as_tuple=True)
++            if pos_b.numel() == 0 or not active.any():
++                return s[:, 0] * 0.0, active
++
++            log_alpha = math.log(float(softclone_alpha))
++            raw_has_emb = (
++                (candidate_unit.square().sum(dim=-1) > 0)
++                if candidate_no_embedding is None
++                else (~candidate_no_embedding.bool())
++            )
++            has_emb = mask & raw_has_emb
++            cu = torch.where(has_emb[..., None], candidate_unit.float(), 0.0)
++            e_p = cu[pos_b, pos_p]
++            e_feed = cu[pos_b]
++            cos_pj = torch.bmm(e_p[:, None, :], e_feed.transpose(1, 2)).squeeze(1)
++
++            has_emb_pair = has_emb[pos_b, pos_p][:, None] & has_emb[pos_b]
++            same_cat = candidate_category[pos_b, pos_p][:, None] == candidate_category[pos_b]
++            neg_k = neg_mask[pos_b]
++            is_clone_neg = neg_k & same_cat & has_emb_pair & (cos_pj > eff_thresh)
++
++            s_feed = s[pos_b]
++            neg_logits = torch.where(is_clone_neg, s_feed + log_alpha, s_feed)
++            neg_scores_k = torch.where(neg_k, neg_logits, torch.full_like(s_feed, float("-inf")))
++            lse_in_k = torch.where(has_neg[pos_b][:, None], neg_scores_k, torch.zeros_like(neg_scores_k))
++            lse_neg_k = torch.logsumexp(lse_in_k, dim=1)
++
++            per_pos_k = F.softplus(lse_neg_k - s[pos_b, pos_p])
++            w_k = t[pos_b, pos_p]
++            weighted_sum = torch.zeros_like(s[:, 0]).index_add(0, pos_b, w_k * per_pos_k)
++            pos_weights = torch.where(pos_mask, t, torch.zeros_like(t))
++            mass = pos_weights.sum(dim=1).clamp_min(1e-12)
++            per_feed = torch.where(active, weighted_sum / mass, torch.zeros_like(mass))
++            return per_feed, active
++
+     neg_scores = torch.where(neg_mask, s, torch.full_like(s, float("-inf")))
+     if softclone_alpha < 1.0:
+         if candidate_unit is None or candidate_category is None:
+@@ -145,7 +191,7 @@ def _per_feed_ovn_loss(
+             candidate_unit,
+             candidate_category,
+             candidate_no_embedding=candidate_no_embedding,
+-            cos_threshold=softclone_cos_threshold,
++            cos_threshold=eff_thresh,
+         )
+         neg_scores = torch.where(is_clone, neg_scores + math.log(softclone_alpha), neg_scores)
+     lse_input = torch.where(has_neg[:, None], neg_scores, torch.zeros_like(neg_scores))
+@@ -169,6 +215,8 @@ def ovn_listwise_loss(
+     candidate_category: Tensor | None = None,
+     candidate_no_embedding: Tensor | None = None,
+     softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++    softclone_cos_thresh: float | None = None,
++    softclone_per_positive: bool = False,
+ ) -> Tensor:
+     """Multi-Positive One-vs-Negatives loss normalised by ``max_feeds`` (trainer parity)."""
+     per_feed, _ = _per_feed_ovn_loss(
+@@ -180,6 +228,8 @@ def ovn_listwise_loss(
+         candidate_category=candidate_category,
+         candidate_no_embedding=candidate_no_embedding,
+         softclone_cos_threshold=softclone_cos_threshold,
++        softclone_cos_thresh=softclone_cos_thresh,
++        softclone_per_positive=softclone_per_positive,
+     )
+     return per_feed.sum() / max_feeds
+ 
+@@ -194,6 +244,8 @@ def mean_ovn_loss(
+     candidate_category: Tensor | None = None,
+     candidate_no_embedding: Tensor | None = None,
+     softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++    softclone_cos_thresh: float | None = None,
++    softclone_per_positive: bool = False,
+ ) -> Tensor:
+     """Multi-Positive One-vs-Negatives loss averaged over active feeds (fine-tune parity)."""
+     per_feed, active = _per_feed_ovn_loss(
+@@ -205,6 +257,8 @@ def mean_ovn_loss(
+         candidate_category=candidate_category,
+         candidate_no_embedding=candidate_no_embedding,
+         softclone_cos_threshold=softclone_cos_threshold,
++        softclone_cos_thresh=softclone_cos_thresh,
++        softclone_per_positive=softclone_per_positive,
+     )
+     return per_feed.sum() / active.float().sum().clamp_min(1e-6)
+ 
+diff --git a/avito_ranker/training/optim.py b/avito_ranker/training/optim.py
+index 18b06d3..0edecb6 100644
+--- a/avito_ranker/training/optim.py
++++ b/avito_ranker/training/optim.py
+@@ -28,32 +28,97 @@ ADAMW_BETAS = (0.9, 0.98)
+ MUON_MOMENTUM = 0.95
+ 
+ 
++_FIXED_FAN_IN_PREFIXES = (
++    "candidate_content.",
++    "user_content.",
++    "history_content.",
++    "dense_mlp.0.",
++    "finetune_mlp.0.",
++    "heavy_tail.mlp.0.",
++    "retrieval.key.",
++    "dual_retrieval.key.",
++    "set_edge_bias.",
++    "lag_cond.",
++)
++_FIXED_FAN_IN_SEGMENTS = (
++    ".difference_in.",
++    ".difference_out.",
++    ".funnel_in.",
++    ".funnel_out.",
++    ".edge_in.",
++    ".edge_out.",
++)
++
++
+ def muon_parameter_names(model: nn.Module) -> set[str]:
+     """Names of the hidden weight matrices: the weights of linear layers with more than one input and output."""
+     return {f"{name}.weight" for name, module in model.named_modules()
+             if isinstance(module, nn.Linear) and min(module.weight.shape) > 1}
+ 
+ 
++def _is_fixed_fan_in_muon_param(param_name: str) -> bool:
++    """Whether a 2D Muon parameter has data-fixed fan-in rather than ``d_model``-scaled fan-in."""
++    return param_name.startswith(_FIXED_FAN_IN_PREFIXES) or any(seg in param_name for seg in _FIXED_FAN_IN_SEGMENTS)
++
++
+ def build_optimizers(model: nn.Module, learning_rate: float, weight_decay: float) -> list[torch.optim.Optimizer]:
+     """Return ``[AdamW, Muon]`` over the parameters of ``model``; step them in this order."""
+     to_muon = muon_parameter_names(model)
+     rest = [(name, p) for name, p in model.named_parameters() if name not in to_muon]
+     decay = [p for _, p in rest if p.ndim >= 2]
+     no_decay = [p for _, p in rest if p.ndim < 2]
+-    adamw = torch.optim.AdamW([{"params": decay, "weight_decay": weight_decay},
+-                               {"params": no_decay, "weight_decay": 0.0}],
+-                              lr=learning_rate, betas=ADAMW_BETAS)
+-    muon = torch.optim.Muon([p for name, p in model.named_parameters() if name in to_muon],
+-                            lr=learning_rate, weight_decay=weight_decay, momentum=MUON_MOMENTUM, nesterov=True,
+-                            adjust_lr_fn="match_rms_adamw")
++    cfg = getattr(model, "config", None)
++    use_mup = bool(getattr(cfg, "completep_mup", False))
++    if use_mup and cfg is not None:
++        adamw = torch.optim.AdamW(
++            [
++                {"params": decay, "weight_decay": weight_decay, "lr_multiplier": 1.0},
++                {"params": no_decay, "weight_decay": 0.0, "lr_multiplier": 1.0},
++            ],
++            lr=learning_rate,
++            betas=ADAMW_BETAS,
++        )
++        width_mult = max(float(cfg.d_model) / max(float(cfg.mup_base_d_model), 1.0), 1e-6)
++        hidden_lr_mult = 1.0 / math.sqrt(width_mult)
++        fixed_params = [p for name, p in model.named_parameters() if name in to_muon and _is_fixed_fan_in_muon_param(name)]
++        scaled_params = [p for name, p in model.named_parameters() if name in to_muon and not _is_fixed_fan_in_muon_param(name)]
++        muon_groups = []
++        if fixed_params:
++            muon_groups.append({"params": fixed_params, "lr_multiplier": 1.0})
++        if scaled_params:
++            muon_groups.append({"params": scaled_params, "lr_multiplier": hidden_lr_mult})
++        muon = torch.optim.Muon(
++            muon_groups,
++            lr=learning_rate,
++            weight_decay=weight_decay,
++            momentum=MUON_MOMENTUM,
++            nesterov=True,
++            adjust_lr_fn="match_rms_adamw",
++        )
++        set_learning_rate([adamw, muon], learning_rate)
++    else:
++        adamw = torch.optim.AdamW(
++            [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}],
++            lr=learning_rate,
++            betas=ADAMW_BETAS,
++        )
++        muon = torch.optim.Muon(
++            [p for name, p in model.named_parameters() if name in to_muon],
++            lr=learning_rate,
++            weight_decay=weight_decay,
++            momentum=MUON_MOMENTUM,
++            nesterov=True,
++            adjust_lr_fn="match_rms_adamw",
++        )
+     return [adamw, muon]
+ 
+ 
+ def set_learning_rate(optimizers: list[torch.optim.Optimizer], learning_rate: float) -> None:
+-    """Give every parameter group of every optimiser the same learning rate."""
++    """Set each parameter group's learning rate to ``learning_rate * lr_multiplier`` (default 1.0)."""
+     for optimizer in optimizers:
+         for group in optimizer.param_groups:
+-            group["lr"] = learning_rate
++            mult = group.get("lr_multiplier")
++            group["lr"] = learning_rate if mult is None or mult == 1.0 else learning_rate * float(mult)
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index f65a3be..6066e8d 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -149,6 +149,8 @@ class TrainingRecipe:
+     fm_teacher_checkpoints: tuple[str, ...] = ()
+     loss_type: str = "listwise"
+     softclone_alpha: float = 1.0
++    softclone_cos_thresh: float = 0.90
++    softclone_per_positive: bool = False
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -165,10 +167,25 @@ class TrainingRecipe:
+         if loss_type not in LOSS_TYPES:
+             raise ValueError(f"{file}: unsupported targets.loss_type {loss_type!r}, expected one of {LOSS_TYPES}")
+         softclone_alpha = float(targets.get("softclone_alpha", model.softclone_alpha))
++        softclone_cos_thresh = float(
++            targets.get("softclone_cos_thresh", targets.get("softclone_cos_threshold", model.softclone_cos_thresh))
++        )
++        softclone_per_positive = bool(targets.get("softclone_per_positive", model.softclone_per_positive))
+         if not (0.0 < softclone_alpha <= 1.0):
+             raise ValueError(f"{file}: softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
++        if not (math.isfinite(softclone_cos_thresh) and -1.0 <= softclone_cos_thresh <= 1.0):
++            raise ValueError(f"{file}: softclone_cos_thresh must be in [-1, 1], got {softclone_cos_thresh!r}")
+         if softclone_alpha < 1.0 and loss_type != "ovn":
+             raise ValueError(f"{file}: softclone_alpha < 1.0 requires loss_type='ovn'")
++        if (
++            softclone_cos_thresh != model.softclone_cos_thresh
++            or softclone_per_positive != model.softclone_per_positive
++        ):
++            model = replace(
++                model,
++                softclone_cos_thresh=softclone_cos_thresh,
++                softclone_per_positive=softclone_per_positive,
++            )
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -198,6 +215,8 @@ class TrainingRecipe:
+             fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
+             loss_type=loss_type,
+             softclone_alpha=softclone_alpha,
++            softclone_cos_thresh=softclone_cos_thresh,
++            softclone_per_positive=softclone_per_positive,
+         )
+         if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+@@ -217,7 +236,12 @@ class TrainingRecipe:
+         if self.loss_type == "listwise":
+             skip.add("loss_type")
+         if self.softclone_alpha == 1.0:
+-            skip.add("softclone_alpha")
++            skip |= {"softclone_alpha", "softclone_cos_thresh", "softclone_per_positive"}
++        else:
++            if self.softclone_cos_thresh == 0.90:
++                skip.add("softclone_cos_thresh")
++            if not self.softclone_per_positive:
++                skip.add("softclone_per_positive")
+         values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+@@ -320,6 +344,8 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             generator=fm_generator,
+             loss_type=recipe.loss_type,
+             softclone_alpha=recipe.softclone_alpha,
++            softclone_cos_thresh=recipe.softclone_cos_thresh,
++            softclone_per_positive=recipe.softclone_per_positive,
+         )
+         return loss
+     dense = model.dense_features(batch)
+@@ -336,6 +362,8 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             mask,
+             recipe.max_feeds,
+             softclone_alpha=recipe.softclone_alpha,
++            softclone_cos_thresh=recipe.softclone_cos_thresh,
++            softclone_per_positive=recipe.softclone_per_positive,
+             candidate_unit=batch.candidate_unit,
+             candidate_category=batch.candidate_category,
+             candidate_no_embedding=batch.candidate_no_embedding,
+@@ -464,12 +492,13 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+     model.set_dense_scaling(*dense_statistics(
+         train, feeds, config.view,
+         dedup_hist=config.dedup_hist_dense, within_cat=config.within_cat_dense,
++        within_cat_f1=config.within_cat_f1,
+     ))
+     train.set_domain_mix(exploration_np)
+     exploration = torch.from_numpy(exploration_np).to(device)
+     optimizers = build_optimizers(model, recipe.learning_rate, recipe.weight_decay)
+     n_parameters = sum(p.numel() for p in model.parameters())
+-    to_muon = optimizers[1].param_groups[0]["params"]
++    to_muon = [p for group in optimizers[1].param_groups for p in group["params"]]
+     log(f"params: {n_parameters / 1e6:.2f}M ({n_parameters:,})")
+     log(f"muon: {len(to_muon)} matrices, {sum(p.numel() for p in to_muon) / 1e6:.3f}M params")
+ 
+diff --git a/configs/recipes/model_full_ds_w384_ht_c93.toml b/configs/recipes/model_full_ds_w384_ht_c93.toml
+new file mode 100644
+index 0000000..0c78b2d
+--- /dev/null
++++ b/configs/recipes/model_full_ds_w384_ht_c93.toml
+@@ -0,0 +1,66 @@
++# Ranker of the full view with w384 CompleteP muP + FP32 Heavy-Tail PRE Basis + Per-Positive SoftClone(0.93):
++# 34 pre-computed inputs, dense block of 110 columns (+6 heavy-tail = 116), 12,379,451 parameters (12.38M).
++
++[model]
++d_model = 384            # 2x width vs base d_model = 192
++n_heads = 8              # head_dim = 48 (matches base 192 / 4 = 48)
++n_history_layers = 2     # 2x history depth vs base n_history_layers = 1
++n_blocks = 3             # 1.5x candidate depth vs base n_blocks = 2
++ffn_multiplier = 2
++dropout = 0.1
++retrieval_slots = 16     # history items retrieved per candidate
++n_finetune_extras = 0    # the fine-tune stage sets 42
++use_dual_stream_ret = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
++use_heavy_tail_basis = true
++completep_mup = true
++softclone_cos_thresh = 0.93
++softclone_per_positive = true
++
++[view]
++inputs = [
++  # Co-visitation of the candidate with the items of the feed's history, in other users' sequences.
++  { file = "seq_cv_invd20", scaling = "log_count", rank_and_z = true },
++  { file = "seq_cv_pop", scaling = "log_count" },
++  { file = "seq_cv_norm", scaling = "log_count" },
++  # Occurrences of the item in history snapshots (all events, event types 1 to 4),
++  # without the later snapshots of the same user.
++  { file = "it_hist_all_luo", scaling = "log_count", rank_and_z = true },
++  { file = "it_hist_et1_luo", scaling = "log_count" },
++  { file = "it_hist_et2_luo", scaling = "log_count" },
++  { file = "it_hist_et3_luo", scaling = "log_count" },
++  { file = "it_hist_et4_luo", scaling = "log_count" },
++  # Content-similarity neighbours among the candidates of the feed.
++  { file = "ctx_nd_hcent", scaling = "clip_10" },
++  { file = "ctx_nd_knn_f1", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h", scaling = "clip_10" },
++  { file = "ctx_nd_knn_h_dev", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u", scaling = "clip_10" },
++  { file = "ctx_nd_knn_u_dev", scaling = "clip_10" },
++  { file = "ctx_nd_max", scaling = "clip_10" },
++  { file = "ctx_nd_top5h", scaling = "clip_10" },
++  { file = "ctx_nd_top5u", scaling = "clip_10" },
++  { file = "ctx_nd_ucent", scaling = "clip_10" },
++  # How the candidates compete for the newest history items: hard ranks, then softmax shares.
++  { file = "ctx_hn_top1w", scaling = "clip_10" },
++  { file = "ctx_hn_rrw", scaling = "clip_10" },
++  { file = "ctx_hn_bestrk", scaling = "clip_10" },
++  { file = "ctx_hn_margin", scaling = "clip_10" },
++  { file = "ctx_hn_soft05", scaling = "clip_10" },
++  { file = "ctx_hn_e1_rrw", scaling = "clip_10" },
++  { file = "ctx_hs_mutual", scaling = "clip_10" },
++  { file = "ctx_hs_k128", scaling = "clip_10" },
++  { file = "ctx_hs_e1", scaling = "clip_10" },
++  { file = "ctx_hs_t10", scaling = "clip_10" },
++  # Scores of the self-supervised trajectory encoder: within-feed z-scores of its two
++  # objectives, their rescaled raw scores, the best match with the 32 newest history items,
++  # and a flag for rows that have a score at all.
++  { file = "pre2_fe_z", scaling = "clip_5" },
++  { file = "pre2_new_z", scaling = "clip_5" },
++  { file = "pre2_fe_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_new_s", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_hmax32", scaling = "clip_10", rank_and_z = true, keep_raw = false },
++  { file = "pre2_fe", scaling = "presence" },
++]
+diff --git a/configs/recipes/student_full_ds_w384_ht.toml b/configs/recipes/student_full_ds_w384_ht.toml
+new file mode 100644
+index 0000000..c900d48
+--- /dev/null
++++ b/configs/recipes/student_full_ds_w384_ht.toml
+@@ -0,0 +1,36 @@
++# Wide w384 CompleteP muP + Heavy-Tail PRE Basis distilled student of the full view,
++# OvN + Per-Positive SoftClone(alpha=0.25, cos>0.93), teacher = mean of 11 hard-label members.
++
++model = "full_ds_w384_ht_c93"      # configs/recipes/model_full_ds_w384_ht_c93.toml: 34 inputs, width 384 (12.38M params)
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++softclone_cos_thresh = 0.93
++softclone_per_positive = true
++teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
++teacher_weight = 0.5               # 0.5 * per-feed OvN(SoftClone 0.93 per-pos) + 0.5 * listwise(distillation_target)
++position_weight = 0.5              # weight of the production-order loss until the cooldown ...
++position_weight_end = 0.1          # ... then annealed with the learning rate down to this
++position_temperature = 10.0        # its target is softmax(-position / 10)
++
++[schedule]
++epochs = 10                        # 9,984 steps per epoch over the 3,151,208 train feeds
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2            # 1-sqrt decay to 3% of the peak over the last 20% of the steps
++exploration_probability = 0.02     # chance that a cooldown step trains on a batch of random-order feeds
++
++[batches]
++max_candidates = 32768             # padded candidates per batch
++max_feeds = 512
++
++[holdout]
++feeds = 0                          # train on every train feed and keep the last step
++eval_every = 2500                  # steps between two validation scores in the log
++
++[record]
++members = [
++    "w19_student_full_ds_w384_ht_c93_s980",
++]
+diff --git a/tests/test_w19_heavytail_c93_w384.py b/tests/test_w19_heavytail_c93_w384.py
+new file mode 100644
+index 0000000..532e734
+--- /dev/null
++++ b/tests/test_w19_heavytail_c93_w384.py
+@@ -0,0 +1,607 @@
++"""Unit, off-mode parity, edge-case, and w384 CompleteP muP tests for Wave 19 Stack C overlay:
++1. FP32 Heavy-Tail PRE Basis (``use_heavy_tail_basis: bool = False`` opt-in)
++2. Per-Positive SoftClone threshold & mode knobs (``softclone_cos_thresh: float = 0.90``, ``softclone_per_positive: bool = False``)
++3. ``within_cat_f1: bool = True`` Stack C default (110 cols) + ``False`` opt-out (109 cols s990 compat)
++4. ``w384 CompleteP muP`` (12.38M params) + opt-in recipes ``model_full_ds_w384_ht_c93.toml`` & ``student_full_ds_w384_ht.toml``.
++"""
++from __future__ import annotations
++
++from dataclasses import replace
++import math
++from pathlib import Path
++
++import numpy as np
++import pytest
++import torch
++import torch.nn.functional as F
++from support import RECIPE_DIR
++
++from avito_ranker.model import (
++    Batch,
++    HeavyTailBasis,
++    InputColumn,
++    InputView,
++    Ranker,
++    RankerConfig,
++    build_ranker,
++    dense_features,
++    load_recipe,
++    read_checkpoint,
++    save_checkpoint,
++)
++from avito_ranker.model.batch import unit_length
++from avito_ranker.model.config import N_COMPUTED_COLUMNS, n_within_cat_columns
++from avito_ranker.training.clean_function_matching import clean_fm_loss
++from avito_ranker.training.finetune import FinetuneRecipe, load_finetune_recipe
++from avito_ranker.training.loss import (
++    _per_feed_ovn_loss,
++    _softclone_negative_mask,
++    mean_ovn_loss,
++    ovn_listwise_loss,
++)
++from avito_ranker.training.optim import build_optimizers, set_learning_rate
++from avito_ranker.training.train import TrainingRecipe, training_loss
++
++
++def _make_view(with_pop: bool = True) -> InputView:
++    cols = [
++        InputColumn("ctx_nd_max", "clip_10"),
++        InputColumn("pre2_fe_s", "clip_10", rank_and_z=True, keep_raw=False),
++    ]
++    if with_pop:
++        cols.extend([
++            InputColumn("seq_cv_pop", "log_count"),
++            InputColumn("it_hist_all_luo", "log_count", rank_and_z=True),
++        ])
++    return InputView(tuple(cols))
++
++
++def _make_batch(
++    batch_size: int = 2,
++    n_cand: int = 8,
++    n_hist: int = 8,
++    n_inputs: int = 4,
++    seed: int = 101,
++) -> Batch:
++    gen = torch.Generator().manual_seed(seed)
++    cand_emb = torch.randn(batch_size, n_cand, 128, generator=gen) * 20.0
++    hist_emb = torch.randn(batch_size, n_hist, 128, generator=gen) * 20.0
++    user_emb = torch.randn(batch_size, 128, generator=gen) * 20.0
++
++    cand_mask = torch.ones(batch_size, n_cand, dtype=torch.bool)
++    cand_mask[0, -1] = False
++    hist_mask = torch.ones(batch_size, n_hist, dtype=torch.bool)
++    if batch_size > 1:
++        hist_mask[1, -2:] = False
++
++    targets = torch.zeros(batch_size, n_cand)
++    targets[:, 0] = 1.0
++    if batch_size > 1 and n_cand >= 4:
++        targets[1, 2] = 1.0
++
++    return Batch(
++        feed_index=torch.arange(batch_size),
++        feed_size=cand_mask.sum(1),
++        history_length=hist_mask.sum(1),
++        is_anonymous=torch.zeros(batch_size, dtype=torch.bool),
++        candidate_mask=cand_mask,
++        candidate_row=torch.arange(batch_size * n_cand).view(batch_size, n_cand),
++        candidate_embedding=cand_emb,
++        candidate_unit=unit_length(cand_emb),
++        candidate_no_embedding=torch.zeros(batch_size, n_cand, dtype=torch.bool),
++        candidate_category=torch.randint(1, 5, (batch_size, n_cand), generator=gen),
++        candidate_numeric=torch.rand(batch_size, n_cand, 5, generator=gen),
++        history_mask=hist_mask,
++        history_unit=unit_length(hist_emb),
++        history_has_embedding=hist_mask.clone(),
++        history_category=torch.randint(1, 5, (batch_size, n_hist), generator=gen),
++        history_event_type=torch.randint(1, 11, (batch_size, n_hist), generator=gen),
++        history_event_source=torch.randint(0, 8, (batch_size, n_hist), generator=gen),
++        user_embedding=user_emb,
++        user_unit=unit_length(user_emb),
++        inputs=torch.randn(batch_size, n_cand, n_inputs, generator=gen),
++        target=targets * cand_mask,
++        position=torch.arange(n_cand)[None, :].expand(batch_size, n_cand).clone(),
++        history_item_id=torch.arange(1, batch_size * n_hist + 1).view(batch_size, n_hist),
++        candidate_item_id=torch.arange(1001, 1001 + batch_size * n_cand).view(batch_size, n_cand),
++    )
++
++
++def _reference_stackc_per_feed_ovn(
++    scores: torch.Tensor,
++    targets: torch.Tensor,
++    mask: torch.Tensor,
++    *,
++    softclone_alpha: float = 1.0,
++    candidate_unit: torch.Tensor | None = None,
++    candidate_category: torch.Tensor | None = None,
++    candidate_no_embedding: torch.Tensor | None = None,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Exact pre-W19 Stack C ``_per_feed_ovn_loss`` reference (union ``.any(dim=2)`` at ``0.90``)."""
++    s = torch.where(mask, scores.float(), torch.zeros_like(scores, dtype=torch.float32))
++    t = torch.where(mask, targets.float().clamp_min(0.0), torch.zeros_like(targets, dtype=torch.float32))
++    pos_mask = mask & (t > 0)
++    neg_mask = mask & ~pos_mask
++    has_pos = pos_mask.any(dim=1)
++    has_neg = neg_mask.any(dim=1)
++    active = has_pos & has_neg
++
++    s_neg = s
++    if softclone_alpha < 1.0:
++        is_clone = _softclone_negative_mask(
++            pos_mask, neg_mask, candidate_unit, candidate_category, candidate_no_embedding, cos_threshold=0.90
++        )
++        s_neg = torch.where(is_clone, s + math.log(softclone_alpha), s)
++
++    neg_scores = torch.where(neg_mask, s_neg, torch.full_like(s_neg, float("-inf")))
++    lse_input = torch.where(has_neg[:, None], neg_scores, torch.zeros_like(neg_scores))
++    lse_neg = torch.logsumexp(lse_input, dim=1, keepdim=True)
++    per_pos_loss = F.softplus(lse_neg - s)
++    pos_weights = torch.where(pos_mask, t, torch.zeros_like(t))
++    mass = pos_weights.sum(dim=1).clamp_min(1e-12)
++    per_feed = torch.where(active, (pos_weights * per_pos_loss).sum(dim=1) / mass, torch.zeros_like(mass))
++    return per_feed, active
++
++
++def test_stackc_off_mode_bit_exact_parity_and_within_cat_f1_compat():
++    """Verify 0.0e+00 bit-parity on LIVE Stack C defaults (s991/s992) + s990 within_cat_f1=False compat."""
++    b = _make_batch(batch_size=3, n_cand=7, seed=42)
++    # Multi-click feed 1: slot 0 and slot 2 are clicked; slot 3 is same-cat clone of slot 0 (cos=1.0).
++    b.candidate_unit[1, 3] = b.candidate_unit[1, 0].clone()
++    b.candidate_category[1, 3] = b.candidate_category[1, 0]
++    b.candidate_unit[0, 1] = b.candidate_unit[0, 0].clone()
++    b.candidate_category[0, 1] = b.candidate_category[0, 0]
++    b.target[2] = 0.0  # zero-click feed
++
++    for alpha in (1.0, 0.25):
++        s_ref = torch.randn(3, 7, generator=torch.Generator().manual_seed(19), requires_grad=True)
++        s_w19 = s_ref.detach().clone().requires_grad_(True)
++        pf_ref, act_ref = _reference_stackc_per_feed_ovn(
++            s_ref,
++            b.target,
++            b.candidate_mask,
++            softclone_alpha=alpha,
++            candidate_unit=b.candidate_unit,
++            candidate_category=b.candidate_category,
++            candidate_no_embedding=b.candidate_no_embedding,
++        )
++        pf_w19, act_w19 = _per_feed_ovn_loss(
++            s_w19,
++            b.target,
++            b.candidate_mask,
++            softclone_alpha=alpha,
++            candidate_unit=b.candidate_unit,
++            candidate_category=b.candidate_category,
++            candidate_no_embedding=b.candidate_no_embedding,
++        )
++        assert torch.equal(act_ref, act_w19)
++        assert float((pf_ref.detach() - pf_w19.detach()).abs().max()) == 0.0
++        assert torch.equal(pf_ref, pf_w19)
++        (pf_ref.sum() / 4.0).backward()
++        (pf_w19.sum() / 4.0).backward()
++        assert s_ref.grad is not None and s_w19.grad is not None
++        assert float((s_ref.grad - s_w19.grad).abs().max()) == 0.0
++        assert torch.equal(s_ref.grad, s_w19.grad)
++
++    # Existing Stack C recipes remain 100% untouched in config & settings.
++    full_ds = load_recipe("full_dualstream")
++    assert full_ds.n_dense == 110
++    assert full_ds.within_cat_f1 is True
++    assert full_ds.use_heavy_tail_basis is False
++    assert full_ds.completep_mup is False
++    assert full_ds.softclone_cos_thresh == 0.90
++    assert full_ds.softclone_per_positive is False
++    assert "within_cat_f1" not in full_ds.to_dict()["model"]
++    assert "use_heavy_tail_basis" not in full_ds.to_dict()["model"]
++    assert "completep_mup" not in full_ds.to_dict()["model"]
++    assert "softclone_cos_thresh" not in full_ds.to_dict()["model"]
++    assert "softclone_per_positive" not in full_ds.to_dict()["model"]
++
++    s991_recipe = TrainingRecipe.read(RECIPE_DIR / "teacher_hard_label_dualstream_v2_softclone.toml")
++    assert s991_recipe.softclone_alpha == pytest.approx(0.25)
++    assert s991_recipe.softclone_cos_thresh == 0.90
++    assert s991_recipe.softclone_per_positive is False
++    assert "softclone_cos_thresh" not in s991_recipe.settings()
++    assert "softclone_per_positive" not in s991_recipe.settings()
++
++    # Operational C1 opt-out: within_cat_f1=False yields 109 dense cols for s990/s996 checkpoint compat.
++    cfg_s990 = RankerConfig(
++        view=full_ds.view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        within_cat_dense=True, within_cat_f1=False,
++    )
++    assert cfg_s990.n_dense == 109
++    assert cfg_s990.to_dict()["model"]["within_cat_f1"] is False
++    assert RankerConfig.from_dict(cfg_s990.to_dict()) == cfg_s990
++    b_s990 = _make_batch(batch_size=1, n_cand=5, n_hist=4, n_inputs=full_ds.view.n_inputs, seed=7)
++    m_s990 = Ranker(cfg_s990).eval()
++    assert m_s990.dense_features(b_s990).shape == (1, 5, 109)
++
++
++def test_softclone_per_positive_c93_exact_math_and_bf16_guard():
++    """Prove softclone_per_positive=True at cos_thresh=0.93 cures cross-click & (0.90, 0.93] bleed."""
++    # Feed 0 (2 clicks in SAME category 10, orthogonal embeddings):
++    #   slot 0: pos p1 (cat=10, e=(1, 0, ...))
++    #   slot 1: pos p2 (cat=10, e=(0, 1, ...))
++    #   slot 2: neg clone of p1 (cat=10, cos(p1, j2)=0.95 > 0.93, cos(p2, j2)=0.0)
++    #           -> per_positive=True: weight 0.25 in p1 ONLY, weight 1.0 in p2!
++    #           -> per_positive=False (union): weight 0.25 in BOTH p1 and p2!
++    #   slot 3: neg non_dup bleed zone (cat=10, cos(p1, j3)=0.915 in (0.90, 0.93])
++    #           -> weight 1.0 under cos_thresh=0.93 (would have bled to 0.25 under 0.90)!
++    #   slot 4: neg diff-cat high-cos (cat=99, cos(p1, j4)=0.98) -> weight 1.0
++    #   slot 5: neg missing-emb same-cat (cat=10, no_emb=True) -> weight 1.0
++    #   slot 6: padding (garbage target=1.0, score=50.0)
++    cu = torch.zeros(1, 7, 128, dtype=torch.float32)
++    cu[0, 0, 0] = 1.0
++    cu[0, 1, 1] = 1.0
++    c_clone = 0.95
++    cu[0, 2, 0], cu[0, 2, 2] = c_clone, math.sqrt(1.0 - c_clone * c_clone)
++    c_bleed = 0.915
++    cu[0, 3, 0], cu[0, 3, 3] = c_bleed, math.sqrt(1.0 - c_bleed * c_bleed)
++    c_diffcat = 0.98
++    cu[0, 4, 0], cu[0, 4, 4] = c_diffcat, math.sqrt(1.0 - c_diffcat * c_diffcat)
++    cu[0, 5, 0] = 1.0
++    cu[0, 6, 0] = 1.0
++
++    no_emb = torch.tensor([[False, False, False, False, False, True, False]])
++    mask = torch.tensor([[True, True, True, True, True, True, False]])
++    cat = torch.tensor([[10, 10, 10, 10, 99, 10, 10]])
++    targets = torch.tensor([[1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]])
++    scores = torch.tensor([[1.2, 0.7, 1.1, 0.5, -0.4, 0.2, 50.0]], requires_grad=True)
++
++    alpha = 0.25
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        pf_per_pos, active = _per_feed_ovn_loss(
++            scores,
++            targets,
++            mask,
++            softclone_alpha=alpha,
++            softclone_cos_thresh=0.93,
++            softclone_per_positive=True,
++            candidate_unit=cu,
++            candidate_category=cat,
++            candidate_no_embedding=no_emb,
++        )
++    assert bool(active[0])
++    s0, s1, s2, s3, s4, s5 = 1.2, 0.7, 1.1, 0.5, -0.4, 0.2
++    other_exp = math.exp(s3) + math.exp(s4) + math.exp(s5)  # j3 (cos=0.915 <= 0.93) keeps full weight 1.0!
++    lse_p1 = math.log(alpha * math.exp(s2) + other_exp)
++    lse_p2 = math.log(1.0 * math.exp(s2) + other_exp)
++    expected_per_pos = 0.5 * (math.log1p(math.exp(lse_p1 - s0)) + math.log1p(math.exp(lse_p2 - s1)))
++    assert abs(float(pf_per_pos[0].detach()) - expected_per_pos) < 1e-6
++
++    # Contrast against union mode (softclone_per_positive=False) at 0.93: union downweights s2 in p2 too!
++    pf_union_93, _ = _per_feed_ovn_loss(
++        scores.detach(),
++        targets,
++        mask,
++        softclone_alpha=alpha,
++        softclone_cos_thresh=0.93,
++        softclone_per_positive=False,
++        candidate_unit=cu,
++        candidate_category=cat,
++        candidate_no_embedding=no_emb,
++    )
++    expected_union_93 = 0.5 * (math.log1p(math.exp(lse_p1 - s0)) + math.log1p(math.exp(lse_p1 - s1)))
++    assert abs(float(pf_union_93[0]) - expected_union_93) < 1e-6
++    assert float(pf_per_pos[0].detach()) > float(pf_union_93[0]) + 0.05
++
++    pf_per_pos.sum().backward()
++    assert scores.grad is not None and torch.isfinite(scores.grad).all()
++    assert float(scores.grad[0, 6]) == 0.0  # padded slot gets exact 0.0 gradient
++
++    # BF16 boundary cosine check around 0.93: cos = 0.9303 rounds to 0.9296875 (< 0.93!) in BF16!
++    cu_b = torch.zeros(1, 3, 128, dtype=torch.float32)
++    cu_b[0, 0, 0] = 1.0
++    c_9303 = 0.9303
++    cu_b[0, 1, 0], cu_b[0, 1, 1] = c_9303, math.sqrt(1.0 - c_9303 * c_9303)
++    cu_b[0, 2, 2] = 1.0
++    assert float((cu_b[0, 0].bfloat16() * cu_b[0, 1].bfloat16()).sum()) < 0.93
++    s_b = torch.tensor([[0.5, 0.5, 0.0]])
++    t_b = torch.tensor([[1.0, 0.0, 0.0]])
++    m_b = torch.ones(1, 3, dtype=torch.bool)
++    no_b = torch.zeros(1, 3, dtype=torch.bool)
++    cat_b = torch.tensor([[5, 5, 5]])
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        l_bf16 = mean_ovn_loss(
++            s_b, t_b, m_b,
++            softclone_alpha=0.25, softclone_cos_thresh=0.93, softclone_per_positive=True,
++            candidate_unit=cu_b, candidate_category=cat_b, candidate_no_embedding=no_b,
++        )
++    l_fp32 = mean_ovn_loss(
++        s_b, t_b, m_b,
++        softclone_alpha=0.25, softclone_cos_thresh=0.93, softclone_per_positive=True,
++        candidate_unit=cu_b, candidate_category=cat_b, candidate_no_embedding=no_b,
++    )
++    l_unweighted = mean_ovn_loss(s_b, t_b, m_b)
++    assert abs(float(l_bf16) - float(l_fp32)) < 1e-7
++    assert float(l_bf16) < float(l_unweighted) - 0.1
++
++    # 100% clone negatives + zero-click + all-click feeds -> 0 NaN/Inf.
++    cu_edge = torch.zeros(3, 5, 128)
++    cu_edge[:, :, 0] = 1.0
++    no_edge = torch.zeros(3, 5, dtype=torch.bool)
++    cat_edge = torch.full((3, 5), 7, dtype=torch.long)
++    mask_edge = torch.ones(3, 5, dtype=torch.bool)
++    targets_edge = torch.tensor([
++        [1.0, 0.0, 0.0, 0.0, 0.0],
++        [0.0, 0.0, 0.0, 0.0, 0.0],
++        [1.0, 1.0, 1.0, 1.0, 1.0],
++    ])
++    scores_edge = torch.tensor([
++        [0.8, 0.9, 1.1, 0.7, 1.0],
++        [0.2, -0.3, 0.5, 0.0, 1.2],
++        [0.4, 0.1, -0.2, 0.9, 0.3],
++    ], requires_grad=True)
++    loss_edge = mean_ovn_loss(
++        scores_edge, targets_edge, mask_edge,
++        softclone_alpha=1e-4, softclone_cos_thresh=0.93, softclone_per_positive=True,
++        candidate_unit=cu_edge, candidate_category=cat_edge, candidate_no_embedding=no_edge,
++    )
++    assert torch.isfinite(loss_edge)
++    loss_edge.backward()
++    assert scores_edge.grad is not None and torch.isfinite(scores_edge.grad).all()
++    assert torch.equal(scores_edge.grad[1:], torch.zeros_like(scores_edge.grad[1:]))
++
++
++def test_heavy_tail_pre_basis_zero_init_step0_and_extreme_tails(tmp_path: Path):
++    """Prove use_heavy_tail_basis=False vs True step0_diff === 0.0 + finite |z|=1193.7 & f->1 tails."""
++    view = _make_view(with_pop=True)
++    assert n_within_cat_columns(view, include_f1=True) == 6
++    assert n_within_cat_columns(view, include_f1=False) == 5
++
++    cfg_ctrl = RankerConfig(
++        view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        within_cat_dense=True, use_heavy_tail_basis=False,
++    )
++    cfg_ht = RankerConfig(
++        view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        within_cat_dense=True, use_heavy_tail_basis=True,
++    )
++    torch.manual_seed(777)
++    m_ctrl = Ranker(cfg_ctrl).eval()
++    rng_ctrl = torch.get_rng_state()
++    torch.manual_seed(777)
++    m_ht = Ranker(cfg_ht).eval()
++    assert torch.equal(torch.get_rng_state(), rng_ctrl)
++
++    b_ext = _make_batch(batch_size=2, n_cand=6, n_hist=6, n_inputs=view.n_inputs, seed=888)
++    b_ext.candidate_numeric[0, 0] = torch.tensor([0.0, 0.0, 0.5, 0.999999, 1.0])
++    b_ext.candidate_numeric[0, 1, 1] = float("nan")
++    raw_dense = m_ctrl.dense_features(b_ext)
++    raw_dense[0, 0, 0] = 1193.7
++    raw_dense[0, 1, 0] = -1193.7
++
++    ht_encoded = HeavyTailBasis.encode(raw_dense, b_ext.candidate_numeric)
++    assert ht_encoded.dtype == torch.float32
++    assert ht_encoded.shape == (2, 6, cfg_ht.n_heavy_tail)
++    assert torch.isfinite(ht_encoded).all()
++    assert abs(float(ht_encoded[0, 0, 0]) - math.log1p(1193.7 - 6.0)) < 1e-5
++    assert abs(float(ht_encoded[0, 1, 0]) + math.log1p(1193.7 - 6.0)) < 1e-5
++    assert float(ht_encoded[0, 0, -1]) == 1.0  # f2 == 0.0
++    assert float(ht_encoded[0, 1, -1]) == 0.0  # f2 is NaN -> 0.0
++    assert abs(float(ht_encoded[0, 0, -2]) - (-math.log1p(-(1.0 - 1e-5)))) < 1e-4
++
++    with torch.no_grad():
++        s_ctrl = m_ctrl(b_ext, raw_dense)
++        s_ht = m_ht(b_ext, raw_dense)
++    assert float((s_ctrl - s_ht)[b_ext.candidate_mask].abs().max()) == 0.0
++
++    m_ht.train()
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        scores_ht = m_ht(b_ext, raw_dense)
++    loss = mean_ovn_loss(scores_ht, b_ext.target, b_ext.candidate_mask)
++    loss.backward()
++    assert m_ht.heavy_tail is not None
++    assert m_ht.heavy_tail.mlp[2].weight.grad is not None
++    assert float(m_ht.heavy_tail.mlp[2].weight.grad.abs().sum()) > 0.0
++    assert m_ht.heavy_tail.wide.weight.grad is not None
++    assert float(m_ht.heavy_tail.wide.weight.grad.abs().sum()) > 0.0
++
++    save_checkpoint(tmp_path / "ht_w19.pt", m_ht.eval(), step=1)
++    ckpt = read_checkpoint(tmp_path / "ht_w19.pt")
++    assert ckpt.config == cfg_ht
++    restored = build_ranker(ckpt).eval()
++    with torch.no_grad():
++        assert torch.equal(m_ht(b_ext, raw_dense), restored(b_ext, raw_dense))
++
++
++def test_w384_completep_mup_recipes_and_end_to_end_forward_backward(tmp_path: Path):
++    """Verify model_full_ds_w384_ht_c93.toml + student_full_ds_w384_ht.toml (12.38M, zero-NaN)."""
++    cfg_w384 = load_recipe("full_ds_w384_ht_c93")
++    assert cfg_w384.d_model == 384
++    assert cfg_w384.n_heads == 8
++    assert cfg_w384.n_history_layers == 2
++    assert cfg_w384.n_blocks == 3
++    assert cfg_w384.use_dual_stream_ret is True
++    assert cfg_w384.within_cat_dense is True
++    assert cfg_w384.within_cat_f1 is True
++    assert cfg_w384.use_heavy_tail_basis is True
++    assert cfg_w384.completep_mup is True
++    assert cfg_w384.softclone_cos_thresh == pytest.approx(0.93)
++    assert cfg_w384.softclone_per_positive is True
++    assert cfg_w384.n_dense == 110
++    assert cfg_w384.n_heavy_tail == 116
++    assert RankerConfig.from_dict(cfg_w384.to_dict()) == cfg_w384
++
++    recipe = TrainingRecipe.read(RECIPE_DIR / "student_full_ds_w384_ht.toml")
++    assert recipe.model == cfg_w384
++    assert recipe.loss_type == "ovn"
++    assert recipe.softclone_alpha == pytest.approx(0.25)
++    assert recipe.softclone_cos_thresh == pytest.approx(0.93)
++    assert recipe.softclone_per_positive is True
++    settings = recipe.settings()
++    assert settings["softclone_alpha"] == pytest.approx(0.25)
++    assert settings["softclone_cos_thresh"] == pytest.approx(0.93)
++    assert settings["softclone_per_positive"] is True
++
++    # Setting softclone_cos_thresh=0.93 + softclone_per_positive=true in [targets] of a base recipe
++    # propagates into recipe.model (and saved checkpoints) so 07_finetune.py inherits it automatically.
++    c93_base_toml = tmp_path / "teacher_c93.toml"
++    c93_base_toml.write_text(
++        (RECIPE_DIR / "teacher_hard_label_dualstream_v2_softclone.toml").read_text(encoding="utf-8").replace(
++            "softclone_alpha = 0.25\n",
++            "softclone_alpha = 0.25\nsoftclone_cos_thresh = 0.93\nsoftclone_per_positive = true\n",
++            1,
++        ),
++        encoding="utf-8",
++    )
++    c93_recipe = TrainingRecipe.read(c93_base_toml)
++    assert c93_recipe.softclone_cos_thresh == pytest.approx(0.93)
++    assert c93_recipe.softclone_per_positive is True
++    assert c93_recipe.model.softclone_cos_thresh == pytest.approx(0.93)
++    assert c93_recipe.model.softclone_per_positive is True
++    ft_default = load_finetune_recipe()
++    assert isinstance(ft_default, FinetuneRecipe) and ft_default.softclone_alpha == pytest.approx(0.25)
++
++    torch.manual_seed(980)
++    model = Ranker(cfg_w384)
++    n_params = sum(p.numel() for p in model.parameters())
++    assert n_params == 12_379_451, f"unexpected w384 parameter count: {n_params:,}"
++    assert model._mup_output_scale == pytest.approx(0.5)
++    assert model.history_encoder[0].residual_scale == pytest.approx(0.5)
++    assert model.cross_blocks[0].residual_scale == pytest.approx(2.0 / 3.0)
++    assert model.set_blocks[0].residual_scale == pytest.approx(2.0 / 3.0)
++    assert model.cross_blocks[0].attention.q_norm is not None
++    assert model.cross_blocks[0].attention.k_norm is not None
++
++    optimizers = build_optimizers(model, learning_rate=2e-3, weight_decay=0.02)
++    adamw, muon = optimizers
++    assert len(muon.param_groups) == 2
++    n_muon = sum(len(g["params"]) for g in muon.param_groups)
++    assert n_muon == 75
++    assert muon.param_groups[0]["lr"] == pytest.approx(2e-3)
++    assert muon.param_groups[1]["lr"] == pytest.approx(2e-3 / math.sqrt(2.0))
++
++    # Sol P1 regression: every attention.key.weight (all 8: 2 history + 3 cross + 3 set)
++    # has fan_in == d_model == 384 and MUST reside in the 1/sqrt(2) width-scaled Muon group,
++    # while retrieval.key.weight & dual_retrieval.key.weight (fan_in == 128) stay in the 1.0 group.
++    fixed_ids = {id(p) for p in muon.param_groups[0]["params"]}
++    scaled_ids = {id(p) for p in muon.param_groups[1]["params"]}
++    attn_key_names = [n for n, _ in model.named_parameters() if n.endswith(".attention.key.weight")]
++    assert len(attn_key_names) == 8
++    for name in attn_key_names:
++        p = dict(model.named_parameters())[name]
++        assert p.shape == (384, 384)
++        assert id(p) in scaled_ids and id(p) not in fixed_ids, f"{name} must get 1/sqrt(2) Muon LR"
++    for name in ("retrieval.key.weight", "dual_retrieval.key.weight"):
++        p = dict(model.named_parameters())[name]
++        assert p.shape[1] == 128
++        assert id(p) in fixed_ids and id(p) not in scaled_ids, f"{name} must keep 1.0 Muon LR"
++
++    # Exhaustive check across all 87 Muon 2D matrices when every optional branch is active:
++    # group 0 (1.0) <-> fan_in invariant to d_model; group 1 (1/sqrt(2)) <-> fan_in scales with d_model.
++    cfg_all_384 = replace(
++        cfg_w384, n_finetune_extras=42, use_peerslate=True, use_peerslate_edge_bias=True, use_lag_cond=True
++    )
++    cfg_all_192 = replace(cfg_all_384, d_model=192, n_heads=4)
++    m_all_384 = Ranker(cfg_all_384)
++    m_all_192 = Ranker(cfg_all_192)
++    _, muon_all = build_optimizers(m_all_384, learning_rate=2e-3, weight_decay=0.02)
++    fixed_all = {id(p) for p in muon_all.param_groups[0]["params"]}
++    scaled_all = {id(p) for p in muon_all.param_groups[1]["params"]}
++    params_192 = dict(m_all_192.named_parameters())
++    assert len(fixed_all) + len(scaled_all) == 87
++    for name, p384 in m_all_384.named_parameters():
++        if id(p384) not in fixed_all and id(p384) not in scaled_all:
++            continue
++        fan_in_scales = params_192[name].shape[1] != p384.shape[1]
++        if fan_in_scales:
++            assert id(p384) in scaled_all, f"scaled-fan-in {name} wrongly placed in fixed Muon group"
++        else:
++            assert id(p384) in fixed_all, f"fixed-fan-in {name} wrongly placed in scaled Muon group"
++
++    set_learning_rate(optimizers, 1e-3)
++    assert muon.param_groups[0]["lr"] == pytest.approx(1e-3)
++    assert muon.param_groups[1]["lr"] == pytest.approx(1e-3 / math.sqrt(2.0))
++
++    batch = _make_batch(batch_size=2, n_cand=6, n_hist=6, n_inputs=cfg_w384.view.n_inputs, seed=2026)
++    batch.domain_mix = torch.tensor([[0.8, 0.2, 0.0], [0.2, 0.8, 0.0]])
++    batch.candidate_unit[0, 1] = batch.candidate_unit[0, 0].clone()
++    batch.candidate_category[0, 1] = batch.candidate_category[0, 0]
++    batch.candidate_numeric[0, 0, 1] = 0.0
++    batch.candidate_numeric[0, 2, :] = 0.999999
++
++    dense0 = model.dense_features(batch)
++    mean_init = dense0.mean(dim=(0, 1))
++    std_init = dense0.std(dim=(0, 1)).clamp_min(0.1)
++    model.set_dense_scaling(mean_init, std_init)
++    with torch.no_grad():
++        model.dense_mean[0] = 0.0
++        model.dense_std[0] = 1.0
++    dense_extreme = dense0.clone()
++    dense_extreme[0, 0, 0] = 1193.0
++    dense_extreme[1, 3, 0] = -1193.0
++
++    model.eval()
++    with torch.no_grad():
++        s_step0 = model(batch, dense_extreme)
++    assert torch.isfinite(s_step0).all()
++    assert float(s_step0[batch.candidate_mask].std()) < 5.0
++
++    model.train()
++    s_cur, p_cur = model(batch, dense_extreme, with_position_scores=True)
++    loss_ovn = ovn_listwise_loss(
++        s_cur,
++        batch.target,
++        batch.candidate_mask,
++        max_feeds=2,
++        softclone_alpha=recipe.softclone_alpha,
++        softclone_cos_thresh=recipe.softclone_cos_thresh,
++        softclone_per_positive=recipe.softclone_per_positive,
++        candidate_unit=batch.candidate_unit,
++        candidate_category=batch.candidate_category,
++        candidate_no_embedding=batch.candidate_no_embedding,
++    )
++    assert torch.isfinite(loss_ovn) and torch.isfinite(p_cur).all()
++    for opt in optimizers:
++        opt.zero_grad(set_to_none=True)
++    loss_ovn.backward()
++    for name, p in model.named_parameters():
++        if p.grad is not None:
++            assert torch.isfinite(p.grad).all(), f"non-finite grad on {name}"
++    total_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
++    assert torch.isfinite(total_norm) and float(total_norm) > 0.0
++
++    # End-to-end BF16 autocast training_loss() + Muon/AdamW step + clean_fm_loss() on 2x CompleteP model.
++    tiny_w64 = Ranker(RankerConfig(
++        view=cfg_w384.view, d_model=64, n_heads=4, n_history_layers=2, n_blocks=3,
++        retrieval_slots=4, use_dual_stream_ret=True, fp32_score_arith=True,
++        dedup_hist_dense=True, within_cat_dense=True, use_heavy_tail_basis=True,
++        completep_mup=True, mup_base_d_model=32, mup_base_n_blocks=2,
++        softclone_cos_thresh=0.93, softclone_per_positive=True,
++    )).train()
++    tiny_w64.set_dense_scaling(model.dense_mean, model.dense_std)
++    tiny_opts = build_optimizers(tiny_w64, learning_rate=2e-3, weight_decay=0.02)
++    assert tiny_opts[1].param_groups[1]["lr"] == pytest.approx(2e-3 / math.sqrt(2.0))
++    tiny_recipe = TrainingRecipe(**{**recipe.__dict__, "model": tiny_w64.config, "max_feeds": 2})
++    teacher_scores = torch.randn(2 * 6, generator=torch.Generator().manual_seed(33))
++    exploration = torch.tensor([0.2, 0.8])
++    loss_full = training_loss(tiny_w64, batch, tiny_recipe, teacher_scores, exploration, position_loss_weight=0.1)
++    assert torch.isfinite(loss_full)
++    for opt in tiny_opts:
++        opt.zero_grad(set_to_none=True)
++    loss_full.backward()
++    torch.nn.utils.clip_grad_norm_(tiny_w64.parameters(), 1.0)
++    for opt in tiny_opts:
++        opt.step()
++    for name, p in tiny_w64.named_parameters():
++        assert torch.isfinite(p).all(), f"non-finite param on {name}"
++
++    fm_scores = torch.randn(2, 6, requires_grad=True)
++    loss_fm = clean_fm_loss(
++        fm_scores,
++        torch.randn(2, 6),
++        batch.target,
++        batch.candidate_mask,
++        max_feeds=2,
++        loss_type="ovn",
++        softclone_alpha=0.25,
++        softclone_cos_thresh=0.93,
++        softclone_per_positive=True,
++        candidate_unit=batch.candidate_unit,
++        candidate_category=batch.candidate_category,
++        candidate_no_embedding=batch.candidate_no_embedding,
++    )
++    assert torch.isfinite(loss_fm)
++    loss_fm.backward()
++    assert fm_scores.grad is not None and torch.isfinite(fm_scores.grad).all()

@@ -1,0 +1,2679 @@
+diff --git a/avito_ranker/model/blocks.py b/avito_ranker/model/blocks.py
+index 881ec81..430cedc 100644
+--- a/avito_ranker/model/blocks.py
++++ b/avito_ranker/model/blocks.py
+@@ -2,15 +2,26 @@
+ from __future__ import annotations
+ 
+ import contextlib
++import math
+ from collections.abc import Iterator
+ from dataclasses import dataclass
++from typing import TYPE_CHECKING
+ 
+ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+ from torch import Tensor
+ 
+-from avito_ranker.model.config import EMBEDDING_DIM, N_EVENT_SOURCES, N_EVENT_TYPES
++from avito_ranker.model.config import (
++    EMBEDDING_DIM,
++    N_CATEGORIES,
++    N_EVENT_SOURCES,
++    N_EVENT_TYPES,
++    RETRIEVAL_MODES,
++)
++
++if TYPE_CHECKING:
++    from avito_ranker.model.batch import Batch
+ 
+ 
+ @contextlib.contextmanager
+@@ -220,6 +231,122 @@ class TransformerBlock(nn.Module):
+         return x + self.dropout(self.ffn(self.norm_ffn(x)))
+ 
+ 
++@torch.no_grad()
++def multievent_inputs(history_item_id: Tensor, event_type: Tensor, valid: Tensor) -> tuple[Tensor, Tensor]:
++    """Deduplicate valid history events by ``history_item_id`` via flat sort+scatter (newest kept).
++
++    Returns ``(rep_mask [B, K], event_meta [B, K, 1 + N_EVENT_TYPES])`` where ``event_meta`` holds
++    ``[log1p(rep_count), has_et1 .. has_et10]`` placed at each item's newest valid position.
++    """
++    bsz, k_hist = valid.shape
++    n_meta = 1 + N_EVENT_TYPES
++    if k_hist == 0:
++        return valid, torch.zeros((bsz, 0, n_meta), device=valid.device, dtype=torch.float32)
++
++    keys = history_item_id.masked_fill(~valid, torch.iinfo(history_item_id.dtype).max)
++    order = keys.argsort(dim=1, stable=True)
++    key = keys.gather(1, order)
++    good = valid.gather(1, order)
++    typ = event_type.gather(1, order)
++
++    start = good.clone()
++    if k_hist > 1:
++        start[:, 1:] &= key[:, 1:] != key[:, :-1]
++    group = (start.long().cumsum(1) - 1).clamp_min(0)
++
++    types = torch.arange(1, N_EVENT_TYPES + 1, device=key.device)
++    values = torch.cat(
++        [good[..., None], good[..., None] & (typ[..., None] == types)], dim=-1
++    ).long()
++    group_index = group[..., None].expand_as(values)
++    counts = torch.zeros_like(values).scatter_add_(1, group_index, values).gather(1, group_index)
++
++    meta = torch.cat(
++        [counts[..., :1].float().log1p(), (counts[..., 1:] > 0).float()], dim=-1
++    ) * start[..., None]
++    rep = torch.zeros_like(start).scatter_(1, order, start)
++    original_meta = torch.zeros_like(meta).scatter_(1, order[..., None].expand_as(meta), meta)
++    return rep, original_meta
++
++
++@torch.no_grad()
++def twin_split_inputs(
++    history_item_id: Tensor | None,
++    event_type: Tensor,
++    event_source: Tensor,
++    valid: Tensor,
++) -> tuple[Tensor, Tensor, Tensor, Tensor]:
++    """Deduplicate history by ``history_item_id`` with ``es != 1`` priority and split recency clocks.
++
++    Returns ``(rep_a, rep_b, meta, stream_rank)``:
++      * ``rep_a`` [B, K]: newest valid ``es != 1`` representative for each unique item that has any ``es != 1`` event.
++      * ``rep_b`` [B, K]: newest valid ``es == 1`` representative for each unique item appearing only in ``es == 1``.
++      * ``meta``  [B, K, 1 + N_EVENT_TYPES]: ``[log1p(rep_count), has_et1 .. has_et10]`` aggregated across all
++        valid occurrences of that item and placed at its representative position.
++      * ``stream_rank`` [B, K]: own recency rank inside stream A (``es != 1``) or stream B (``es == 1``),
++        starting at 0 for the newest unique item of that stream (invariant to events in the other stream).
++    """
++    bsz, k_hist = valid.shape
++    n_meta = 1 + N_EVENT_TYPES
++    if k_hist == 0:
++        empty_meta = torch.zeros((bsz, 0, n_meta), device=valid.device, dtype=torch.float32)
++        empty_rank = torch.zeros((bsz, 0), device=valid.device, dtype=torch.long)
++        return valid, valid, empty_meta, empty_rank
++
++    if history_item_id is None:
++        rep_a = valid & (event_source != 1)
++        rep_b = valid & (event_source == 1)
++        types = torch.arange(1, N_EVENT_TYPES + 1, device=valid.device)
++        ones = valid.float()[..., None]
++        meta = torch.cat(
++            [torch.log1p(ones), (valid[..., None] & (event_type[..., None] == types)).float()], dim=-1
++        )
++    else:
++        # Two-pass stable sort: first by stream priority (es != 1 -> 0, es == 1 -> 1, invalid -> 2),
++        # then by item_id. Preserves newest-first recency inside each stream while prioritizing es != 1.
++        stream_pri = torch.where(
++            valid,
++            (event_source == 1).long(),
++            torch.full_like(event_source, 2, dtype=torch.long),
++        )
++        order_pri = stream_pri.argsort(dim=1, stable=True)
++        valid_pri = valid.gather(1, order_pri)
++        keys_pri = history_item_id.gather(1, order_pri).masked_fill(
++            ~valid_pri, torch.iinfo(history_item_id.dtype).max
++        )
++        order_key = keys_pri.argsort(dim=1, stable=True)
++        order = order_pri.gather(1, order_key)
++
++        key = keys_pri.gather(1, order_key)
++        good = valid_pri.gather(1, order_key)
++        typ = event_type.gather(1, order)
++
++        start = good.clone()
++        if k_hist > 1:
++            start[:, 1:] &= key[:, 1:] != key[:, :-1]
++        group = (start.long().cumsum(1) - 1).clamp_min(0)
++
++        types = torch.arange(1, N_EVENT_TYPES + 1, device=key.device)
++        values = torch.cat(
++            [good[..., None], good[..., None] & (typ[..., None] == types)], dim=-1
++        ).long()
++        group_index = group[..., None].expand_as(values)
++        counts = torch.zeros_like(values).scatter_add_(1, group_index, values).gather(1, group_index)
++
++        sorted_meta = torch.cat(
++            [counts[..., :1].float().log1p(), (counts[..., 1:] > 0).float()], dim=-1
++        ) * start[..., None]
++        rep = torch.zeros_like(start).scatter_(1, order, start)
++        meta = torch.zeros_like(sorted_meta).scatter_(1, order[..., None].expand_as(sorted_meta), sorted_meta)
++        rep_a = rep & (event_source != 1)
++        rep_b = rep & (event_source == 1)
++
++    rank_a = (rep_a.long().cumsum(dim=1) - 1).clamp_min(0)
++    rank_b = (rep_b.long().cumsum(dim=1) - 1).clamp_min(0)
++    stream_rank = torch.where(rep_a, rank_a, rank_b)
++    return rep_a, rep_b, meta, stream_rank
++
++
+ class HistoryRetrieval(nn.Module):
+     """For each candidate, look up its most similar history items and summarise how they relate to it.
+ 
+@@ -228,23 +355,31 @@ class HistoryRetrieval(nn.Module):
+     (in the style of TabR):
+ 
+     1. Take the ``n_slots`` history items with the highest cosine to the candidate.
++       With ``retrieval_mode="multievent"``, deduplicate by ``history_item_id``
++       using a deterministic recency tie-break ``-1e-6 * arange(K)``.
++       With ``retrieval_mode="twin_split"``, enforce a strict half/half split
++       quota (8 ``es != 1`` + 8 ``es == 1`` for ``n_slots=16``) over deduplicated
++       items with automatic cross-half fallback and separate per-stream recency clocks.
+     2. Project the candidate and those items to 64-d keys with one matrix.
+     3. Weight each neighbour by a softmax over ``-|key distance|^2 + a * cosine
+-       + bias[event type]``. A learned "sink" logit competes in the softmax
+-       and carries no value, so a candidate with no relevant neighbour can
+-       retrieve nothing.
++       + bias[event type]`` (+ optional ``meta_bias`` and ``stream_recency_bias``).
++       A learned "sink" logit competes in the softmax and carries no value.
+     4. A neighbour's value is its event type, event source and recency bucket
+-       plus an MLP of the key difference.
++       plus an MLP of the key difference (plus aggregated meta / stream recency).
+     5. The weighted sum of values goes through an output layer that starts at
+        zero, so at initialisation the block changes nothing.
+     """
+ 
+     KEY_DIM = 64
+     N_RECENCY_BUCKETS = 9
++    N_META_FEATURES = 1 + N_EVENT_TYPES
+ 
+-    def __init__(self, d: int, n_slots: int, dropout: float):
++    def __init__(self, d: int, n_slots: int, dropout: float, retrieval_mode: str = "event"):
+         super().__init__()
++        if retrieval_mode not in RETRIEVAL_MODES:
++            raise ValueError(f"unsupported retrieval_mode: {retrieval_mode!r}")
+         self.n_slots = n_slots
++        self.retrieval_mode = retrieval_mode
+         self.key = nn.Linear(EMBEDDING_DIM, self.KEY_DIM, bias=False)
+         self.similarity_scale = nn.Parameter(torch.tensor(4.0))
+         self.type_bias = nn.Embedding(N_EVENT_TYPES + 1, 1)
+@@ -260,9 +395,77 @@ class HistoryRetrieval(nn.Module):
+         self.output = nn.Linear(d, d)
+         nn.init.zeros_(self.output.weight)
+         nn.init.zeros_(self.output.bias)
++        self.event_meta: nn.Linear | None = None
++        self.meta_bias: nn.Linear | None = None
++        self.stream_recency_a: nn.Embedding | None = None
++        self.stream_recency_b: nn.Embedding | None = None
++        self.stream_recency_bias: nn.Embedding | None = None
++        if retrieval_mode in ("multievent", "twin_split"):
++            with side_stream(104):
++                self.event_meta = nn.Linear(self.N_META_FEATURES, d, bias=False)
++                self.meta_bias = nn.Linear(self.N_META_FEATURES, 1, bias=False)
++                nn.init.zeros_(self.event_meta.weight)
++                nn.init.zeros_(self.meta_bias.weight)
++                if retrieval_mode == "twin_split":
++                    self.stream_recency_a = nn.Embedding(self.N_RECENCY_BUCKETS, d)
++                    self.stream_recency_b = nn.Embedding(self.N_RECENCY_BUCKETS, d)
++                    self.stream_recency_bias = nn.Embedding(2 * self.N_RECENCY_BUCKETS, 1)
++                    nn.init.normal_(self.stream_recency_a.weight, std=0.02)
++                    nn.init.normal_(self.stream_recency_b.weight, std=0.02)
++                    nn.init.zeros_(self.stream_recency_bias.weight)
+ 
+-    def forward(self, candidate: Tensor, history: Tensor, history_has_embedding: Tensor, event_type: Tensor,
+-                event_source: Tensor, cosine: Tensor, candidate_no_embedding: Tensor) -> Tensor:
++    @staticmethod
++    @torch.no_grad()
++    def select_twin_slots(
++        cosine: Tensor,
++        rep_a: Tensor,
++        rep_b: Tensor,
++        n_slots: int,
++    ) -> tuple[Tensor, Tensor, Tensor]:
++        """Select up to ``n_slots`` unique history indices with exact split-quota ``(n//2, n - n//2)`` + fallback."""
++        B, M, K = cosine.shape
++        n_eff = min(n_slots, K)
++        q_a = n_eff // 2
++        q_b = n_eff - q_a
++        tie = torch.arange(K, device=cosine.device, dtype=torch.float32) * (-1e-6)
++        base_score = cosine.float() + tie[None, None, :]
++
++        rep_a_exp = rep_a[:, None, :].expand(B, M, K)
++        rep_b_exp = rep_b[:, None, :].expand(B, M, K)
++        in_quota = torch.zeros(B, M, K, dtype=torch.bool, device=cosine.device)
++        if q_a > 0:
++            scores_a = torch.where(rep_a_exp, base_score, torch.full_like(base_score, -3.0))
++            _, top_a = scores_a.topk(q_a, dim=-1)
++            in_quota.scatter_(-1, top_a, rep_a_exp.gather(-1, top_a))
++        if q_b > 0:
++            scores_b = torch.where(rep_b_exp, base_score, torch.full_like(base_score, -3.0))
++            _, top_b = scores_b.topk(q_b, dim=-1)
++            in_quota.scatter_(-1, top_b, in_quota.gather(-1, top_b) | rep_b_exp.gather(-1, top_b))
++
++        eligible = rep_a_exp | rep_b_exp
++        priority = torch.where(
++            in_quota,
++            base_score + 10.0,
++            torch.where(eligible, base_score, torch.full_like(base_score, -10.0)),
++        )
++        _, slot = priority.topk(n_eff, dim=-1)
++        top_cos = cosine.float().gather(-1, slot)
++        slot_eligible = eligible.gather(-1, slot)
++        return slot, top_cos, slot_eligible
++
++    def forward(
++        self,
++        candidate: Tensor,
++        history: Tensor,
++        history_has_embedding: Tensor,
++        event_type: Tensor,
++        event_source: Tensor,
++        cosine: Tensor,
++        candidate_no_embedding: Tensor,
++        *,
++        history_item_id: Tensor | None = None,
++        history_mask: Tensor | None = None,
++    ) -> Tensor:
+         """Return the retrieval summary ``[B, M, d]`` that is added to the candidate token.
+ 
+         ``candidate`` [B, M, 128] and ``history`` [B, K, 128] are unit content
+@@ -270,29 +473,75 @@ class HistoryRetrieval(nn.Module):
+         """
+         B, M, _ = candidate.shape
+         K = history.shape[1]
++        if K == 0:
++            return candidate.new_zeros(B, M, self.output.out_features)
+         n_slots = min(self.n_slots, K)
+-        top, slot = cosine.float().masked_fill(~history_has_embedding[:, None, :], -2.0).topk(n_slots, -1)
+-        valid = (top > -1.5) & ~candidate_no_embedding[..., None]
++
++        meta: Tensor | None = None
++        stream_rank: Tensor | None = None
++        if self.retrieval_mode == "twin_split":
++            valid_hist = history_has_embedding if history_mask is None else (history_has_embedding & history_mask)
++            rep_a, rep_b, meta, stream_rank = twin_split_inputs(
++                history_item_id, event_type, event_source, valid_hist
++            )
++            slot, top, slot_eligible = self.select_twin_slots(cosine, rep_a, rep_b, n_slots)
++            valid = (top > -1.5) & slot_eligible & ~candidate_no_embedding[..., None]
++        elif self.retrieval_mode == "multievent":
++            if history_item_id is None:
++                raise ValueError("retrieval_mode='multievent' requires history_item_id")
++            valid_hist = history_has_embedding if history_mask is None else (history_has_embedding & history_mask)
++            eligible, meta = multievent_inputs(history_item_id, event_type, valid_hist)
++            tie = torch.arange(K, device=cosine.device, dtype=torch.float32) * (-1e-6)
++            _, slot = (cosine.float().masked_fill(~eligible[:, None, :], -3.0) + tie[None, None, :]).topk(n_slots, -1)
++            top = cosine.float().gather(-1, slot)
++            valid = (top > -1.5) & eligible[:, None, :].expand(B, M, K).gather(-1, slot) & ~candidate_no_embedding[..., None]
++        else:
++            top, slot = cosine.float().masked_fill(~history_has_embedding[:, None, :], -2.0).topk(n_slots, -1)
++            valid = (top > -1.5) & ~candidate_no_embedding[..., None]
+ 
+         candidate_key = self.key(candidate)
+         history_key = self.key(history)
+         flat = (slot + (torch.arange(B, device=candidate.device) * K)[:, None, None]).reshape(-1)
+-        neighbour_key = history_key.reshape(B * K, -1)[flat].view(B, M, n_slots, -1)
++        neighbour_key = history_key.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1)
+         difference = candidate_key[:, :, None, :] - neighbour_key
+-        neighbour_type = event_type.reshape(-1)[flat].view(B, M, n_slots)
+-        neighbour_source = event_source.reshape(-1)[flat].view(B, M, n_slots)
+-        # Recency bucket of the neighbour: floor(log2(1 + position)), position 0 = newest event.
+-        bucket = torch.floor(torch.log2(1.0 + slot.float())).long().clamp_max(self.N_RECENCY_BUCKETS - 1)
++        neighbour_type = event_type.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++        neighbour_source = event_source.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++        neighbour_meta = (
++            meta.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1)
++            if meta is not None
++            else None
++        )
++        if stream_rank is not None:
++            neighbour_rank = stream_rank.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++            bucket = torch.floor(torch.log2(1.0 + neighbour_rank.float())).long().clamp_max(self.N_RECENCY_BUCKETS - 1)
++        else:
++            # Recency bucket of the neighbour: floor(log2(1 + position)), position 0 = newest event.
++            bucket = torch.floor(torch.log2(1.0 + slot.float())).long().clamp_max(self.N_RECENCY_BUCKETS - 1)
++        is_stream_b = neighbour_source == 1
+ 
+         with full_precision(candidate):
+             logit = -(difference.float() ** 2).sum(-1) + self.similarity_scale * top \
+                 + self.type_bias(neighbour_type).squeeze(-1)
++            if self.meta_bias is not None and neighbour_meta is not None:
++                logit = logit + self.meta_bias(neighbour_meta.float()).squeeze(-1)
++            if self.stream_recency_bias is not None:
++                sr_idx = is_stream_b.long() * self.N_RECENCY_BUCKETS + bucket
++                logit = logit + self.stream_recency_bias(sr_idx).squeeze(-1)
+             logit = logit.masked_fill(~valid, float("-inf"))
+             logit = torch.cat([self.sink.expand(B, M, 1), logit], -1)
+             weight = torch.softmax(logit, -1)
+ 
+         value = self.event_type(neighbour_type) + self.event_source(neighbour_source) + self.recency(bucket) \
+             + self.difference_out(self.dropout(F.relu(self.difference_in(difference))))
++        if self.event_meta is not None and neighbour_meta is not None:
++            value = value + self.event_meta(neighbour_meta.to(difference.dtype))
++        if self.stream_recency_a is not None and self.stream_recency_b is not None:
++            sr_val = torch.where(
++                is_stream_b[..., None],
++                self.stream_recency_b(bucket),
++                self.stream_recency_a(bucket),
++            )
++            value = value + sr_val.to(value.dtype)
+         value = self.value_norm(value)
+         summary = (weight[..., 1:, None].to(value.dtype) * value).sum(2)
+         return self.output(summary)
+@@ -844,3 +1093,455 @@ class PeerEdgeBias(nn.Module):
+             B, M, p_slots, self.n_blocks, self.n_heads
+         )
+         return tuple(_SparsePeerBias(peer_idx, peer_valid, bias[..., b_idx, :]) for b_idx in range(self.n_blocks))
++
++
++class RMSNorm(nn.Module):
++    """FP32-safe Root Mean Square layer normalisation."""
++
++    def __init__(self, dim: int, eps: float = 1e-6):
++        super().__init__()
++        self.eps = float(eps)
++        self.weight = nn.Parameter(torch.ones(dim))
++
++    def forward(self, x: Tensor) -> Tensor:
++        with full_precision(x):
++            xf = x.float()
++            inv_rms = torch.rsqrt(xf.square().mean(dim=-1, keepdim=True) + self.eps)
++            y = xf * inv_rms * self.weight.float()
++        return y.to(x.dtype)
++
++
++def _deltanet_sequential(
++    q: Tensor,
++    k: Tensor,
++    v: Tensor,
++    log_alpha: Tensor,
++    beta: Tensor,
++) -> tuple[Tensor, Tensor]:
++    """Reference strictly-FP32 sequential Gated DeltaNet recurrence.
++
++    Inputs (all float32, chronological oldest -> newest along axis 2):
++      ``q, k, v``: ``[B, H, T, D]``; ``log_alpha, beta``: ``[B, H, T]``.
++    Recurrence:
++      ``S_t = alpha_t * S_{t-1} + beta_t * (v_t - alpha_t * S_{t-1} k_t) k_t^T``
++      ``y_t = S_t q_t``
++    Returns ``(y [B, H, T, D], S_final [B, H, D, D])``.
++    """
++    B, H, T, D = q.shape
++    S = torch.zeros(B, H, D, D, device=q.device, dtype=torch.float32)
++    if T == 0:
++        return q.new_zeros(B, H, 0, D, dtype=torch.float32), S
++    alpha = log_alpha.exp()
++    outs: list[Tensor] = []
++    for t in range(T):
++        a_t = alpha[:, :, t, None, None]
++        b_t = beta[:, :, t, None]
++        k_t = k[:, :, t]
++        v_t = v[:, :, t]
++        q_t = q[:, :, t]
++        S_dec = a_t * S
++        sk = torch.einsum("bhij,bhj->bhi", S_dec, k_t)
++        z_t = b_t * (v_t - sk)
++        S = S_dec + torch.einsum("bhi,bhj->bhij", z_t, k_t)
++        y_t = torch.einsum("bhij,bhj->bhi", S, q_t)
++        outs.append(y_t)
++    return torch.stack(outs, dim=2), S
++
++
++def _deltanet_chunked(
++    q: Tensor,
++    k: Tensor,
++    v: Tensor,
++    log_alpha: Tensor,
++    beta: Tensor,
++    chunk_size: int = 32,
++) -> tuple[Tensor, Tensor]:
++    """Chunkwise parallel WY Gated DeltaNet strictly in FP32 (mathematically exact vs sequential).
++
++    Parallelises all intra-chunk operations over chunks of length ``C = min(chunk_size, T)``
++    using unit lower-triangular solves ``(I + A) [U, W] = [beta * V, beta * gamma * K]`` with
++    strictly non-positive log-decay differences ``G_i - G_r <= 0`` (0% exp overflow / NaN).
++    Inter-chunk recurrence runs in at most ``ceil(T / C)`` (<= 8 for H=256, C=32) matmul steps.
++    """
++    B, H, T, D = q.shape
++    S = torch.zeros(B, H, D, D, device=q.device, dtype=torch.float32)
++    if T == 0:
++        return q.new_zeros(B, H, 0, D, dtype=torch.float32), S
++
++    C = min(int(chunk_size), T)
++    pad = (C - (T % C)) % C
++    if pad > 0:
++        # Right padding with log_alpha=0 (alpha=1), beta=0, k=0, v=0 is an exact state no-op.
++        q = F.pad(q, (0, 0, 0, pad))
++        k = F.pad(k, (0, 0, 0, pad))
++        v = F.pad(v, (0, 0, 0, pad))
++        log_alpha = F.pad(log_alpha, (0, pad))
++        beta = F.pad(beta, (0, pad))
++
++    T_pad = q.shape[2]
++    N = T_pad // C
++    q_c = q.view(B, H, N, C, D)
++    k_c = k.view(B, H, N, C, D)
++    v_c = v.view(B, H, N, C, D)
++    g_c = log_alpha.view(B, H, N, C)
++    b_c = beta.view(B, H, N, C)
++
++    G = g_c.cumsum(dim=-1)                                            # [B, H, N, C], <= 0
++    gamma = G.exp()                                                   # [B, H, N, C], in (0, 1]
++    tril_strict = torch.tril(torch.ones(C, C, device=q.device, dtype=torch.bool), diagonal=-1)
++    tril_incl = torch.tril(torch.ones(C, C, device=q.device, dtype=torch.bool), diagonal=0)
++    G_diff = (G.unsqueeze(-1) - G.unsqueeze(-2)).clamp(max=0.0)       # strictly <= 0 on lower triangle
++    decay_strict = torch.where(tril_strict, G_diff.exp(), torch.zeros_like(G_diff))
++    decay_incl = torch.where(tril_incl, G_diff.exp(), torch.zeros_like(G_diff))
++
++    kk = torch.matmul(k_c, k_c.transpose(-1, -2))                     # [B, H, N, C, C]
++    A = b_c.unsqueeze(-1) * decay_strict * kk
++    L = torch.eye(C, device=q.device, dtype=torch.float32) + A
++
++    rhs = torch.cat([b_c.unsqueeze(-1) * v_c, (b_c * gamma).unsqueeze(-1) * k_c], dim=-1)
++    sol = torch.linalg.solve_triangular(L, rhs, upper=False, unitriangular=True)
++    U, W = sol.split(D, dim=-1)                                       # [B, H, N, C, D] each
++
++    P = decay_incl * torch.matmul(q_c, k_c.transpose(-1, -2))         # [B, H, N, C, C]
++    q_gamma = gamma.unsqueeze(-1) * q_c
++    delta_end = (G[..., -1:] - G).clamp(max=0.0).exp()                # [B, H, N, C], in (0, 1]
++    k_delta = delta_end.unsqueeze(-1) * k_c
++    gamma_end = gamma[..., -1]                                        # [B, H, N]
++
++    outs: list[Tensor] = []
++    for n in range(N):
++        S_T = S.transpose(-1, -2)                                     # [B, H, D, D]
++        Z = U[:, :, n] - torch.matmul(W[:, :, n], S_T)                # [B, H, C, D]
++        Y = torch.matmul(q_gamma[:, :, n], S_T) + torch.matmul(P[:, :, n], Z)
++        outs.append(Y)
++        S = gamma_end[:, :, n, None, None] * S + torch.matmul(Z.transpose(-1, -2), k_delta[:, :, n])
++    out = torch.cat(outs, dim=2)[:, :, :T, :]
++    return out, S
++
++
++class ESGatedDeltaNet(nn.Module):
++    """Event-Source-Gated Multi-Scale DeltaNet history encoder.
++
++    Processes history strictly chronologically (oldest -> newest) by flipping the
++    newest-first batch layout, runs chunkwise Gated DeltaNet associative memory
++    strictly in FP32 with asymmetric ``event_source`` write/forget gates:
++      * ``es == 1`` (noisy main feed) initialised conservatively at ``beta ~ 0.25``,
++      * ``es != 1`` (search / intentional) initialised strongly at ``beta ~ 0.70``,
++      * multi-scale per-head decay ``alpha`` spanning short-term to full-history horizons.
++
++    Returns ``(history_out [B, K, d], summary_token [B, 1, d])`` where ``history_out``
++    is flipped back to the newest-first input order with zero future leakage and
++    ``summary_token`` reads the compressed final associative state ``S_final``.
++    """
++
++    GATE_EMB_DIM = 16
++
++    def __init__(
++        self,
++        d: int,
++        n_heads: int = 6,
++        head_dim: int = 32,
++        chunk_size: int = 32,
++        dropout: float = 0.1,
++        ffn_multiplier: int = 2,
++    ):
++        super().__init__()
++        self.d = int(d)
++        self.n_heads = int(n_heads)
++        self.head_dim = int(head_dim)
++        self.inner_dim = self.n_heads * self.head_dim
++        self.chunk_size = int(chunk_size)
++
++        self.in_norm = RMSNorm(self.d)
++        self.q_proj = nn.Linear(self.d, self.inner_dim, bias=False)
++        self.k_proj = nn.Linear(self.d, self.inner_dim, bias=False)
++        self.v_proj = nn.Linear(self.d, self.inner_dim, bias=False)
++        self.out_norm = RMSNorm(self.head_dim)
++        self.o_proj = nn.Linear(self.inner_dim, self.d, bias=False)
++
++        self.gate_es_emb = nn.Embedding(N_EVENT_SOURCES, self.GATE_EMB_DIM)
++        self.gate_et_emb = nn.Embedding(N_EVENT_TYPES + 1, self.GATE_EMB_DIM)
++        nn.init.normal_(self.gate_es_emb.weight, std=0.02)
++        nn.init.normal_(self.gate_et_emb.weight, std=0.02)
++
++        gate_in_dim = self.d + 2 * self.GATE_EMB_DIM
++        self.alpha_proj = nn.Linear(gate_in_dim, self.n_heads, bias=False)
++        self.beta_proj = nn.Linear(gate_in_dim, self.n_heads, bias=False)
++        nn.init.normal_(self.alpha_proj.weight, std=0.01)
++        nn.init.normal_(self.beta_proj.weight, std=0.01)
++
++        # Multi-scale decay half-lives from ~1.6 events (fast local head) to ~140 events (long memory).
++        if self.n_heads == 1:
++            alpha_init = torch.tensor([0.95], dtype=torch.float32)
++        else:
++            half_lives = torch.logspace(math.log10(1.6), math.log10(140.0), self.n_heads, dtype=torch.float32)
++            alpha_init = torch.pow(0.5, 1.0 / half_lives).clamp(0.05, 0.998)
++        self.head_alpha_bias = nn.Parameter(torch.log(alpha_init / (1.0 - alpha_init)))
++
++        self.es_alpha_bias = nn.Embedding(N_EVENT_SOURCES, self.n_heads)
++        with torch.no_grad():
++            self.es_alpha_bias.weight.zero_()
++            if N_EVENT_SOURCES > 1:
++                self.es_alpha_bias.weight[1].fill_(0.35)
++
++        self.es_beta_bias = nn.Embedding(N_EVENT_SOURCES, self.n_heads)
++        with torch.no_grad():
++            # Asymmetric init: es != 1 -> beta ~ 0.70 (strong search write), es == 1 -> beta ~ 0.25 (gentle).
++            self.es_beta_bias.weight.fill_(math.log(0.70 / 0.30))
++            if N_EVENT_SOURCES > 1:
++                self.es_beta_bias.weight[1].fill_(math.log(0.25 / 0.75))
++
++        # Compressed summary readout from S_final [B, H, D, D].
++        self.summary_q_proj = nn.Linear(self.d, self.inner_dim, bias=False)
++        self.summary_q_bias = nn.Parameter(torch.empty(self.n_heads, self.head_dim))
++        nn.init.normal_(self.summary_q_bias, std=0.02)
++        self.summary_norm = RMSNorm(self.head_dim)
++        self.summary_out = nn.Linear(self.inner_dim, self.d)
++        nn.init.normal_(self.summary_out.weight, std=0.02)
++        nn.init.zeros_(self.summary_out.bias)
++
++        # Pointwise FFN (preserves 100% strict causality across positions).
++        self.norm_ffn = RMSNorm(self.d)
++        self.ffn = nn.Sequential(
++            nn.Linear(self.d, ffn_multiplier * self.d),
++            nn.GELU(),
++            nn.Dropout(dropout),
++            nn.Linear(ffn_multiplier * self.d, self.d),
++        )
++        self.dropout = nn.Dropout(dropout)
++
++    def compute_gates(
++        self,
++        x_norm: Tensor,
++        event_source: Tensor,
++        event_type: Tensor,
++    ) -> tuple[Tensor, Tensor]:
++        """Compute FP32 ``(log_alpha, beta)`` of shape ``[B, H, K]`` from normalised tokens and event metadata."""
++        es_safe = event_source.clamp(0, N_EVENT_SOURCES - 1).long()
++        et_safe = event_type.clamp(0, N_EVENT_TYPES).long()
++        with full_precision(x_norm):
++            gate_in = torch.cat(
++                [x_norm.float(), self.gate_es_emb(es_safe).float(), self.gate_et_emb(et_safe).float()], dim=-1
++            )
++            alpha_logits = (
++                self.alpha_proj(gate_in).float()
++                + self.head_alpha_bias[None, None, :].float()
++                + self.es_alpha_bias(es_safe).float()
++            )
++            beta_logits = self.beta_proj(gate_in).float() + self.es_beta_bias(es_safe).float()
++            log_alpha = F.logsigmoid(alpha_logits).clamp_min(-10.0).transpose(1, 2)
++            beta = torch.sigmoid(beta_logits).transpose(1, 2)
++        return log_alpha, beta
++
++    def forward(
++        self,
++        x: Tensor,
++        mask: Tensor,
++        event_source: Tensor,
++        event_type: Tensor,
++        user_token: Tensor | None = None,
++        *,
++        use_chunked: bool = True,
++    ) -> tuple[Tensor, Tensor]:
++        """Encode newest-first history ``x [B, K, d]`` strictly chronologically (oldest -> newest).
++
++        Returns ``(history_out [B, K, d], summary_token [B, 1, d])``.
++        """
++        B, K, D = x.shape
++        if K == 0:
++            return x, x.new_zeros(B, 1, D)
++
++        # Flip newest-first [0..K-1] -> chronological oldest-first so recurrence runs strictly causally.
++        x_chron = torch.flip(x, dims=[1])
++        mask_chron = torch.flip(mask.bool(), dims=[1])
++        es_chron = torch.flip(event_source, dims=[1])
++        et_chron = torch.flip(event_type, dims=[1])
++
++        x_norm = self.in_norm(x_chron)
++        H, Dh = self.n_heads, self.head_dim
++        with full_precision(x):
++            xf = x_norm.float()
++            q = self.q_proj(xf).view(B, K, H, Dh).transpose(1, 2)
++            k = F.normalize(self.k_proj(xf).view(B, K, H, Dh).transpose(1, 2), p=2, dim=-1, eps=1e-6)
++            v = self.v_proj(xf).view(B, K, H, Dh).transpose(1, 2)
++            log_alpha, beta = self.compute_gates(xf, es_chron, et_chron)
++
++            # Padding slots act as exact state no-op (alpha=1, beta=0, k=0, v=0).
++            m = mask_chron[:, None, :]
++            log_alpha = torch.where(m, log_alpha, torch.zeros_like(log_alpha))
++            beta = torch.where(m, beta, torch.zeros_like(beta))
++            k = torch.where(m.unsqueeze(-1), k, torch.zeros_like(k))
++            v = torch.where(m.unsqueeze(-1), v, torch.zeros_like(v))
++
++            if use_chunked:
++                y_raw, s_final = _deltanet_chunked(q, k, v, log_alpha, beta, self.chunk_size)
++            else:
++                y_raw, s_final = _deltanet_sequential(q, k, v, log_alpha, beta)
++
++            y_norm = self.out_norm(y_raw.transpose(1, 2)).reshape(B, K, self.inner_dim)
++
++            q_sum = self.summary_q_bias[None, :, :].float().expand(B, -1, -1)
++            if user_token is not None:
++                q_sum = q_sum + self.summary_q_proj(user_token.float()).view(B, H, Dh)
++            s_read = torch.einsum("bhij,bhj->bhi", s_final, q_sum)
++            s_read = self.summary_norm(s_read).reshape(B, self.inner_dim)
++
++        h_chron = x_chron + self.dropout(self.o_proj(y_norm.to(x.dtype)))
++        h_chron = h_chron + self.dropout(self.ffn(self.norm_ffn(h_chron)))
++        h_chron = torch.where(mask_chron[..., None], h_chron, x_chron)
++        history_out = torch.flip(h_chron, dims=[1])
++
++        summary_token = self.summary_out(s_read.to(x.dtype)).unsqueeze(1)
++        has_hist = mask.any(dim=1)[:, None, None]
++        summary_token = torch.where(has_hist, summary_token, torch.zeros_like(summary_token))
++        return history_out, summary_token
++
++
++def build_causal_history_bias(seq_len: int, device: torch.device) -> Tensor:
++    """Strict anti-future attention bias ``[1, seq_len, seq_len]`` for newest-first ``[user, h_0..h_{K-1}]``.
++
++    Row ``0`` (user) attends only to itself; row ``1 + j`` attends to ``user`` and ``k >= j`` (older or equal
++    history events), so position ``1 + (j + 1)`` never depends on ``h_0..h_j`` across any stack depth.
++    """
++    allowed = torch.triu(torch.ones(seq_len, seq_len, dtype=torch.bool, device=device))
++    allowed[:, 0] = True
++    if seq_len > 1:
++        allowed[0, 1:] = False
++    return torch.zeros(1, seq_len, seq_len, dtype=torch.float32, device=device).masked_fill(
++        ~allowed[None], float("-inf")
++    )
++
++
++class MultiEventAuxHead(nn.Module):
++    """Train-only causal next-event InfoNCE + category + event_type World Loss head (zero eval overhead).
++
++    Given strictly causal newest-first history states ``causal_history [B, K, d]`` where position
++    ``j + 1`` depends only on older/equal events ``{j+1, ..., K-1}``, predicts the next chronological
++    event ``j`` (content embedding via in-batch cosine InfoNCE, category, and event_type).
++    Transitions with category shift (``cat_j != cat_{j+1}``) or intentional source (``es_j != 1``)
++    receive ``important_weight`` (default ``2.0x``) relative weight.
++    """
++
++    def __init__(
++        self,
++        d: int,
++        *,
++        tau: float = 0.07,
++        per_feed_samples: int = 24,
++        max_batch_samples: int = 2048,
++        window: int = 256,
++        important_weight: float = 2.0,
++    ):
++        super().__init__()
++        self.tau = float(tau)
++        self.per_feed_samples = int(per_feed_samples)
++        self.max_batch_samples = int(max_batch_samples)
++        self.window = int(window)
++        self.important_weight = float(important_weight)
++        self.norm = nn.LayerNorm(d)
++        self.emb_proj = nn.Linear(d, EMBEDDING_DIM)
++        self.cat_head = nn.Linear(d, N_CATEGORIES)
++        self.et_head = nn.Linear(d, N_EVENT_TYPES)
++
++    def forward(
++        self,
++        causal_history: Tensor,
++        batch: Batch,
++        *,
++        max_feeds: int | None = None,
++        norm_by_max_feeds: bool = False,
++    ) -> Tensor:
++        """Return per-feed weighted world aux loss over valid chronological transitions ``h_{j+1} -> h_j``.
++
++        Each active feed ``f`` (having >= 1 valid sampled transition) computes the importance-weighted
++        mean over its sampled transitions (2x weight for category shifts or ``es != 1``). When
++        ``norm_by_max_feeds=True``, the sum of per-feed losses is divided by ``float(max_feeds)``
++        (matching ``ovn_listwise_loss`` and ``production_order_loss``) to avoid up-weighting batches
++        with fewer, longer feeds.
++        """
++        k_win = min(causal_history.shape[1], batch.history_unit.shape[1], self.window)
++        if k_win < 2:
++            return causal_history.sum() * 0.0
++
++        with full_precision(causal_history):
++            h_unit = batch.history_unit[:, :k_win]
++            h_mask = batch.history_mask[:, :k_win]
++            h_has_emb = batch.history_has_embedding[:, :k_win]
++            h_et = batch.history_event_type[:, :k_win]
++            h_cat = batch.history_category[:, :k_win]
++            h_es = batch.history_event_source[:, :k_win]
++            has_vec = h_unit[:, :-1].float().square().sum(dim=-1) > 1e-6
++            valid_trans = (
++                h_mask[:, :-1]
++                & h_mask[:, 1:]
++                & h_has_emb[:, :-1]
++                & has_vec
++                & (h_et[:, :-1] >= 1)
++                & (h_et[:, :-1] <= N_EVENT_TYPES)
++                & (h_cat[:, :-1] >= 0)
++                & (h_cat[:, :-1] < N_CATEGORIES)
++            )
++            if not valid_trans.any():
++                return causal_history.sum() * 0.0
++
++            k_sub = min(self.per_feed_samples, k_win - 1)
++            rand_scores = torch.rand(valid_trans.shape, device=valid_trans.device, dtype=torch.float32)
++            top_vals, top_j = torch.where(valid_trans, rand_scores, -1.0).topk(
++                k_sub, dim=1, largest=True, sorted=False
++            )
++            q_b, slot_k = (top_vals >= 0.0).nonzero(as_tuple=True)
++            if q_b.numel() == 0:
++                return causal_history.sum() * 0.0
++            q_j = top_j[q_b, slot_k]
++            if q_b.numel() > self.max_batch_samples:
++                perm = torch.randperm(q_b.numel(), device=q_b.device)[:self.max_batch_samples]
++                q_b, q_j = q_b[perm], q_j[perm]
++
++            # Causal state at position q_j + 1 (depends strictly on events >= q_j + 1) predicts event q_j.
++            feat = self.norm(causal_history[q_b, q_j + 1].float())
++            pred_emb = F.normalize(self.emb_proj(feat), dim=-1)
++            tgt_emb = F.normalize(h_unit[q_b, q_j].float(), dim=-1)
++            tgt_cat = h_cat[q_b, q_j].long()
++            tgt_et = (h_et[q_b, q_j] - 1).long()
++
++            # 2x weight for category-shift (cat_{t+1} != cat_t) or intentional source (es_{t+1} != 1) transitions.
++            is_important = (h_cat[q_b, q_j] != h_cat[q_b, q_j + 1]) | (h_es[q_b, q_j] != 1)
++            raw_w = torch.where(
++                is_important,
++                torch.full_like(tgt_cat, self.important_weight, dtype=torch.float32),
++                torch.ones_like(tgt_cat, dtype=torch.float32),
++            )
++
++            n_s = pred_emb.shape[0]
++            if n_s > 1:
++                logits_nce = (pred_emb @ tgt_emb.T) / self.tau
++                same_feed = q_b[:, None] == q_b[None, :]
++                eye = torch.eye(n_s, dtype=torch.bool, device=feat.device)
++                cross_neg = (~same_feed).any(dim=1)
++                mask_neg = (same_feed & ~eye) & cross_neg[:, None]
++                logits_nce = logits_nce.masked_fill(mask_neg, -1e4)
++                per_nce = F.cross_entropy(logits_nce, torch.arange(n_s, device=feat.device), reduction="none")
++            else:
++                per_nce = torch.zeros(n_s, device=feat.device, dtype=torch.float32)
++
++            per_cat = F.cross_entropy(self.cat_head(feat), tgt_cat, reduction="none")
++            per_et = F.cross_entropy(self.et_head(feat), tgt_et, reduction="none")
++            per_sample_loss = 0.5 * per_nce + 0.25 * per_cat + 0.25 * per_et
++
++            # Per-feed weighted reduction (zero contribution from feeds with no valid transition).
++            n_feeds = batch.history_mask.shape[0]
++            feed_w_sum = torch.zeros(n_feeds, device=feat.device, dtype=torch.float32).scatter_add(0, q_b, raw_w)
++            feed_loss_sum = torch.zeros(n_feeds, device=feat.device, dtype=torch.float32).scatter_add(
++                0, q_b, raw_w * per_sample_loss
++            )
++            active_feed = feed_w_sum > 0.0
++            per_feed_loss = torch.where(
++                active_feed,
++                feed_loss_sum / feed_w_sum.clamp_min(1e-6),
++                torch.zeros_like(feed_loss_sum),
++            )
++            if norm_by_max_feeds:
++                if max_feeds is None or int(max_feeds) <= 0:
++                    raise ValueError(f"norm_by_max_feeds=True requires max_feeds > 0, got {max_feeds!r}")
++                return per_feed_loss.sum() / float(max_feeds)
++            return per_feed_loss.sum() / active_feed.float().sum().clamp_min(1e-6)
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 14cb1e2..3c45079 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -1,6 +1,7 @@
+ """Model hyper-parameters and the recipe files that hold them."""
+ from __future__ import annotations
+ 
++import math
+ import tomllib
+ from dataclasses import dataclass, replace
+ from pathlib import Path
+@@ -16,6 +17,7 @@ from avito_ranker.paths import recipe_dir
+ 
+ WITHIN_CAT_NUMERIC_INDICES = (0, 1, 3, 4)
+ WITHIN_CAT_POP_FILES = ("seq_cv_pop", "it_hist_all_luo", "xp_imp_c50")
++RETRIEVAL_MODES = ("event", "multievent", "twin_split")
+ 
+ 
+ def n_within_cat_columns(view: InputView) -> int:
+@@ -26,7 +28,8 @@ def n_within_cat_columns(view: InputView) -> int:
+ # Sizes fixed by the data (defined in avito_ranker.data.flatten).
+ EMBEDDING_DIM = 128    # content embeddings of items and of the user
+ __all__ = ["EMBEDDING_DIM", "MAX_HISTORY", "N_CATEGORIES", "N_COMPUTED_COLUMNS", "N_EVENT_SOURCES", "N_EVENT_TYPES",
+-           "RankerConfig", "WITHIN_CAT_NUMERIC_INDICES", "WITHIN_CAT_POP_FILES", "load_recipe", "n_within_cat_columns"]
++           "RETRIEVAL_MODES", "RankerConfig", "WITHIN_CAT_NUMERIC_INDICES", "WITHIN_CAT_POP_FILES", "load_recipe",
++           "n_within_cat_columns"]
+ 
+ # Columns of the dense block that the model computes from the raw feed
+ # (avito_ranker.model.dense lists them).
+@@ -60,16 +63,52 @@ class RankerConfig:
+     dedup_hist_dense: bool = False
+     within_cat_dense: bool = False
+     softclone_alpha: float = 1.0
++    use_es_deltanet: bool = False
++    delta_n_heads: int = 6
++    delta_head_dim: int = 32
++    delta_chunk_size: int = 32
++    retrieval_mode: str = "event"
++    mask_f5_zero_norm: bool = False
++    add_orth_resid_features: bool = False
++    aux_norm_by_max_feeds: bool = False
++    use_me_aux: bool = False
++    multievent_aux_weight: float = 0.0
++    me_aux_tau: float = 0.07
++    me_aux_per_feed: int = 24
++    me_aux_max_samples: int = 2048
++    me_aux_window: int = 256
++    me_aux_important_weight: float = 2.0
+ 
+     def __post_init__(self) -> None:
+         if not (0.0 < self.softclone_alpha <= 1.0):
+             raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
++        if self.retrieval_mode not in RETRIEVAL_MODES:
++            raise ValueError(f"retrieval_mode must be one of {RETRIEVAL_MODES}, got {self.retrieval_mode!r}")
++        if self.delta_n_heads < 1 or self.delta_head_dim < 1 or self.delta_chunk_size < 1:
++            raise ValueError(
++                "delta_n_heads, delta_head_dim and delta_chunk_size must be >= 1, "
++                f"got ({self.delta_n_heads}, {self.delta_head_dim}, {self.delta_chunk_size})"
++            )
++        if not (math.isfinite(self.multievent_aux_weight) and self.multievent_aux_weight >= 0.0):
++            raise ValueError(
++                f"multievent_aux_weight must be finite and >= 0, got {self.multievent_aux_weight!r}"
++            )
++        if not (math.isfinite(self.me_aux_tau) and self.me_aux_tau > 0.0):
++            raise ValueError(f"me_aux_tau must be finite and > 0, got {self.me_aux_tau!r}")
++        if self.me_aux_per_feed < 1 or self.me_aux_max_samples < 1 or self.me_aux_window < 2:
++            raise ValueError("me_aux_per_feed, me_aux_max_samples >= 1 and me_aux_window >= 2")
++        if not (math.isfinite(self.me_aux_important_weight) and self.me_aux_important_weight >= 1.0):
++            raise ValueError(
++                f"me_aux_important_weight must be finite and >= 1.0, got {self.me_aux_important_weight!r}"
++            )
+ 
+     @property
+     def n_dense(self) -> int:
+-        """Width of the dense block: 104 baseline (110 with within_cat_dense), 93 for popularity-light."""
++        """Width of the dense block: 104 baseline (110 with within_cat_dense, +1 f5 mask, +2 orth resid)."""
+         extra = n_within_cat_columns(self.view) if self.within_cat_dense else 0
+-        return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra
++        f5_flag = 1 if self.mask_f5_zero_norm else 0
++        orth_cols = 2 if self.add_orth_resid_features else 0
++        return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra + f5_flag + orth_cols
+ 
+     def with_finetune_extras(self, n_extras: int) -> RankerConfig:
+         """The same model with the fine-tune branch for ``n_extras`` inputs."""
+@@ -112,6 +151,36 @@ class RankerConfig:
+             model["within_cat_dense"] = True
+         if self.softclone_alpha != 1.0:
+             model["softclone_alpha"] = float(self.softclone_alpha)
++        if self.use_es_deltanet:
++            model["use_es_deltanet"] = True
++        if self.delta_n_heads != 6:
++            model["delta_n_heads"] = int(self.delta_n_heads)
++        if self.delta_head_dim != 32:
++            model["delta_head_dim"] = int(self.delta_head_dim)
++        if self.delta_chunk_size != 32:
++            model["delta_chunk_size"] = int(self.delta_chunk_size)
++        if self.retrieval_mode != "event":
++            model["retrieval_mode"] = self.retrieval_mode
++        if self.mask_f5_zero_norm:
++            model["mask_f5_zero_norm"] = True
++        if self.add_orth_resid_features:
++            model["add_orth_resid_features"] = True
++        if self.aux_norm_by_max_feeds:
++            model["aux_norm_by_max_feeds"] = True
++        if self.use_me_aux:
++            model["use_me_aux"] = True
++        if self.multievent_aux_weight != 0.0:
++            model["multievent_aux_weight"] = float(self.multievent_aux_weight)
++        if self.me_aux_tau != 0.07:
++            model["me_aux_tau"] = float(self.me_aux_tau)
++        if self.me_aux_per_feed != 24:
++            model["me_aux_per_feed"] = int(self.me_aux_per_feed)
++        if self.me_aux_max_samples != 2048:
++            model["me_aux_max_samples"] = int(self.me_aux_max_samples)
++        if self.me_aux_window != 256:
++            model["me_aux_window"] = int(self.me_aux_window)
++        if self.me_aux_important_weight != 2.0:
++            model["me_aux_important_weight"] = float(self.me_aux_important_weight)
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 01e5d43..eff3b2a 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -128,6 +128,68 @@ def _percentile_rank(x: Tensor, mask: Tensor, count: Tensor) -> Tensor:
+     return (below + 0.5 * equal) / (count - 1).clamp_min(1)
+ 
+ 
++def _masked_zscore_and_rank(x: Tensor, active_mask: Tensor) -> tuple[Tensor, Tensor]:
++    """Within-feed z-score and percentile rank of ``x`` [B, M] computed strictly over ``active_mask``.
++
++    Rows outside ``active_mask`` (e.g. ``f5 <= 0`` or padding) receive ``0.0`` and do not
++    affect the mean, variance, or percentile rank of active rows.
++    """
++    active_weight = active_mask.float()
++    active_count = active_weight.sum(1, keepdim=True)
++    safe_count = active_count.clamp_min(1.0)
++    clean = torch.where(active_mask, x, torch.zeros_like(x))
++    mean = (clean * active_weight).sum(1, keepdim=True) / safe_count
++    variance = (((clean - mean) * active_weight) ** 2).sum(1, keepdim=True) / safe_count
++    z = (clean - mean) / (variance.sqrt() + 1e-4)
++    rank = _percentile_rank(clean, active_mask, safe_count)
++    zeros = torch.zeros_like(z)
++    return torch.where(active_mask, z, zeros), torch.where(active_mask, rank, zeros)
++
++
++def _orth_resid_features(batch: Batch) -> tuple[Tensor, Tensor]:
++    """Two pure dimensionless Gram-Schmidt session-shift features ``(cos_u_resid, cos_u_h16)``.
++
++    * ``mu_hist16``: unit-normalised mean of up to 16 newest valid history embeddings.
++    * ``cos_u_h16``: ``cos(user_unit, mu_hist16)`` (0 when history or user embedding is empty).
++    * ``u_resid``: ``u - (u . mu_hist16) * mu_hist16``, unit-normalised when ``||u_resid|| > 1e-4``.
++    * ``cos_u_resid``: ``cos(candidate_unit, u_resid_unit)`` (0 on missing candidate/residual).
++    """
++    mask = batch.candidate_mask
++    has_emb = batch.history_has_embedding & batch.history_mask
++    k_hist = has_emb.shape[1]
++    u = batch.user_unit.float()
++    has_u = u.square().sum(dim=-1) > 1e-6
++
++    if k_hist > 0:
++        h16_mask = has_emb & (has_emb.long().cumsum(dim=1) <= 16)
++        raw_h16 = (batch.history_unit.float() * h16_mask[..., None].float()).sum(dim=1)
++        h16_norm = raw_h16.norm(dim=-1, keepdim=True)
++        has_h16 = h16_norm.squeeze(-1) > 1e-6
++        mu_h16 = torch.where(has_h16[:, None], raw_h16 / h16_norm.clamp_min(1e-6), torch.zeros_like(raw_h16))
++    else:
++        has_h16 = torch.zeros(u.shape[0], dtype=torch.bool, device=u.device)
++        mu_h16 = torch.zeros_like(u)
++
++    dot_uh = (u * mu_h16).sum(dim=-1).clamp(-1.0, 1.0)
++    cos_u_h16_1d = torch.where(has_u & has_h16, dot_uh, torch.zeros_like(dot_uh))
++
++    u_resid = torch.where(has_h16[:, None], u - dot_uh[:, None] * mu_h16, u)
++    resid_norm = u_resid.norm(dim=-1, keepdim=True)
++    has_resid = has_u & (resid_norm.squeeze(-1) > 1e-4)
++    u_resid_unit = torch.where(
++        has_resid[:, None],
++        u_resid / resid_norm.clamp_min(1e-6),
++        torch.zeros_like(u_resid),
++    )
++
++    cand = batch.candidate_unit.float()
++    cand_valid = mask & (~batch.candidate_no_embedding)
++    cos_u_resid = torch.einsum("bmd,bd->bm", cand, u_resid_unit).clamp(-1.0, 1.0)
++    cos_u_resid = torch.where(cand_valid & has_resid[:, None], cos_u_resid, torch.zeros_like(cos_u_resid))
++    cos_u_h16 = cos_u_h16_1d[:, None].expand_as(cos_u_resid) * mask.float()
++    return cos_u_resid, cos_u_h16
++
++
+ def _dedup_history_has_embedding(batch: Batch) -> Tensor:
+     """Keep only the newest history event with an embedding for each ``history_item_id``."""
+     has_emb = batch.history_has_embedding & batch.history_mask
+@@ -218,19 +280,35 @@ def _within_cat_zscore(x: Tensor, same_cat: Tensor, cat_count: Tensor, valid_mul
+     return torch.where(valid_multi, z, torch.zeros_like(z))
+ 
+ 
+-def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
++def _within_cat_columns(batch: Batch, view: InputView, *, f5_pos_mask: Tensor | None = None) -> list[Tensor]:
+     """Within-category z-scores from existing in-batch tensors (zero extra parquet I/O).
+ 
+     Uses numeric features ``f1, f2, f4, f5`` and whichever popularity inputs exist
+     in ``view`` (raw competition parquets/batches contain no ``price`` column).
++    When ``f5_pos_mask`` is supplied, ``f5`` within-category statistics are computed
++    strictly over elements with ``f5 > 0`` and zeroed for ``f5 <= 0``.
+     """
+     mask = batch.candidate_mask
+     cat = batch.candidate_category
+     same_cat = ((cat[:, :, None] == cat[:, None, :]) & mask[:, :, None] & mask[:, None, :]).float()
+     cat_count = same_cat.sum(-1)
+     valid_multi = mask & (cat_count > 1.0)
+-    cols = [_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi)
+-            for idx in WITHIN_CAT_NUMERIC_INDICES]
++    cols: list[Tensor] = []
++    for idx in WITHIN_CAT_NUMERIC_INDICES:
++        if idx == 4 and f5_pos_mask is not None:
++            same_cat_f5 = (
++                (cat[:, :, None] == cat[:, None, :]) & f5_pos_mask[:, :, None] & f5_pos_mask[:, None, :]
++            ).float()
++            cat_count_f5 = same_cat_f5.sum(-1)
++            valid_multi_f5 = f5_pos_mask & (cat_count_f5 > 1.0)
++            f5_clean = torch.where(
++                f5_pos_mask,
++                batch.candidate_numeric[..., 4],
++                torch.zeros_like(batch.candidate_numeric[..., 4]),
++            )
++            cols.append(_within_cat_zscore(f5_clean, same_cat_f5, cat_count_f5, valid_multi_f5))
++        else:
++            cols.append(_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi))
+     for col_idx, col in enumerate(view.columns):
+         if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence":
+             cols.append(_within_cat_zscore(batch.inputs[..., col_idx], same_cat, cat_count, valid_multi))
+@@ -238,8 +316,15 @@ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+ 
+ 
+ @torch.no_grad()
+-def dense_features(batch: Batch, view: InputView, *,
+-                   dedup_hist: bool = False, within_cat: bool = False) -> Tensor:
++def dense_features(
++    batch: Batch,
++    view: InputView,
++    *,
++    dedup_hist: bool = False,
++    within_cat: bool = False,
++    mask_f5_zero_norm: bool = False,
++    add_orth_resid_features: bool = False,
++) -> Tensor:
+     """Return the dense block of a batch, float32 ``[B, M, n_dense]``.
+ 
+     The values are raw: the ranker standardises them with statistics stored in
+@@ -251,9 +336,20 @@ def dense_features(batch: Batch, view: InputView, *,
+     columns: list[Tensor] = []
+ 
+     numeric = batch.candidate_numeric
++    f5_pos_mask: Tensor | None = None
++    is_f5_zero: Tensor | None = None
++    if mask_f5_zero_norm:
++        f5 = numeric[..., 4]
++        f5_pos_mask = torch.isfinite(f5) & (f5 > 0.0) & mask
++        is_f5_zero = (~f5_pos_mask).float() * weight
+     for k in range(5):
+         x = numeric[..., k]
+-        columns += [x, _zscore(x, weight, count), _percentile_rank(x, mask, count)]
++        if k == 4 and mask_f5_zero_norm:
++            assert f5_pos_mask is not None
++            f5_z, f5_rk = _masked_zscore_and_rank(x, f5_pos_mask)
++            columns += [x, f5_z, f5_rk]
++        else:
++            columns += [x, _zscore(x, weight, count), _percentile_rank(x, mask, count)]
+ 
+     no_embedding = batch.candidate_no_embedding.float()
+     norm = batch.candidate_embedding.norm(dim=-1)
+@@ -288,15 +384,30 @@ def dense_features(batch: Batch, view: InputView, *,
+     assert block.shape[-1] == N_COMPUTED_COLUMNS
+     parts = [block, _view_columns(batch.inputs, view, mask, weight, count)]
+     if within_cat:
+-        parts.append(torch.stack(_within_cat_columns(batch, view), -1))
++        parts.append(torch.stack(_within_cat_columns(batch, view, f5_pos_mask=f5_pos_mask), -1))
++    if mask_f5_zero_norm:
++        assert is_f5_zero is not None
++        parts.append(is_f5_zero.unsqueeze(-1))
++    if add_orth_resid_features:
++        cos_u_resid, cos_u_h16 = _orth_resid_features(batch)
++        parts.append(torch.stack([cos_u_resid, cos_u_h16], -1))
+     block = torch.cat(parts, -1)
+     return torch.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
+ 
+ 
+ @torch.no_grad()
+-def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView, n_batches: int = 40,
+-                     seed: int = 0, *, dedup_hist: bool = False,
+-                     within_cat: bool = False) -> tuple[Tensor, Tensor]:
++def dense_statistics(
++    split: SplitTensors,
++    feed_ids: np.ndarray,
++    view: InputView,
++    n_batches: int = 40,
++    seed: int = 0,
++    *,
++    dedup_hist: bool = False,
++    within_cat: bool = False,
++    mask_f5_zero_norm: bool = False,
++    add_orth_resid_features: bool = False,
++) -> tuple[Tensor, Tensor]:
+     """Mean and standard deviation of every dense column over the real candidates of a sample of batches.
+ 
+     A new model is given these numbers once, before training, and keeps them in
+@@ -308,7 +419,14 @@ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView,
+     total = total_squares = n_rows = 0
+     for feeds in plan:
+         batch = split.gather(feeds)
+-        rows = dense_features(batch, view, dedup_hist=dedup_hist, within_cat=within_cat)[batch.candidate_mask].double()
++        rows = dense_features(
++            batch,
++            view,
++            dedup_hist=dedup_hist,
++            within_cat=within_cat,
++            mask_f5_zero_norm=mask_f5_zero_norm,
++            add_orth_resid_features=add_orth_resid_features,
++        )[batch.candidate_mask].double()
+         total = total + rows.sum(0)
+         total_squares = total_squares + (rows ** 2).sum(0)
+         n_rows += rows.shape[0]
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index f5e33e1..98e2b98 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -37,10 +37,13 @@ from torch import Tensor
+ from avito_ranker.model.batch import Batch
+ from avito_ranker.model.blocks import (
+     CandidatePeerRetrieval,
++    ESGatedDeltaNet,
+     HistoryRetrieval,
++    MultiEventAuxHead,
+     PeerEdgeBias,
+     TransformerBlock,
+     UniqueFunnelRetrieval,
++    build_causal_history_bias,
+     candidate_tie_key,
+     full_precision,
+     side_stream,
+@@ -87,7 +90,9 @@ class Ranker(nn.Module):
+         self.dense_mlp = nn.Sequential(nn.Linear(n_dense, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+         self.candidate_norm = nn.LayerNorm(d)
+         with side_stream(1):
+-            self.retrieval = HistoryRetrieval(d, config.retrieval_slots, config.dropout)
++            self.retrieval = HistoryRetrieval(
++                d, config.retrieval_slots, config.dropout, retrieval_mode=config.retrieval_mode
++            )
+         self.inference_domain = RANDOM_ORDER
+         self.domain = nn.Embedding(3, d)
+         nn.init.normal_(self.domain.weight, std=0.02)
+@@ -103,8 +108,13 @@ class Ranker(nn.Module):
+         # Side streams 2, 4, .. belonged to a construction step whose draws were
+         # discarded, so the gates of the attention blocks use 3, 5, 7, ..
+         gate_streams = iter(range(3, 3 + 2 * (config.n_history_layers + 2 * config.n_blocks), 2))
+-        self.history_encoder = nn.ModuleList(
+-            TransformerBlock(**block, gate_stream=next(gate_streams)) for _ in range(config.n_history_layers))
++        if config.use_es_deltanet:
++            for _ in range(config.n_history_layers):
++                next(gate_streams)
++            self.history_encoder = nn.ModuleList()
++        else:
++            self.history_encoder = nn.ModuleList(
++                TransformerBlock(**block, gate_stream=next(gate_streams)) for _ in range(config.n_history_layers))
+         self.cross_blocks = nn.ModuleList(
+             TransformerBlock(**block, gate_stream=next(gate_streams), similarity_bias=True)
+             for _ in range(config.n_blocks))
+@@ -147,6 +157,34 @@ class Ranker(nn.Module):
+             with side_stream(99):
+                 self.lag_cond = LagCondFiLM(n_dense=n_dense, d_model=d)
+ 
++        self.me_aux_head: MultiEventAuxHead | None = None
++        if config.use_me_aux:
++            with side_stream(105):
++                self.me_aux_head = MultiEventAuxHead(
++                    d,
++                    tau=config.me_aux_tau,
++                    per_feed_samples=config.me_aux_per_feed,
++                    max_batch_samples=config.me_aux_max_samples,
++                    window=config.me_aux_window,
++                    important_weight=config.me_aux_important_weight,
++                )
++
++        self.es_deltanet: ESGatedDeltaNet | None = None
++        self.cross_recency: nn.Embedding | None = None
++        if config.use_es_deltanet:
++            with side_stream(106):
++                self.es_deltanet = ESGatedDeltaNet(
++                    d,
++                    n_heads=config.delta_n_heads,
++                    head_dim=config.delta_head_dim,
++                    chunk_size=config.delta_chunk_size,
++                    dropout=config.dropout,
++                    ffn_multiplier=config.ffn_multiplier,
++                )
++            with side_stream(107):
++                self.cross_recency = nn.Embedding(MAX_HISTORY, d)
++                nn.init.normal_(self.cross_recency.weight, std=0.02)
++
+     def set_dense_scaling(self, mean: Tensor, std: Tensor) -> None:
+         """Store the mean and standard deviation used to standardise the dense block."""
+         self.dense_mean.copy_(mean)
+@@ -169,6 +207,8 @@ class Ranker(nn.Module):
+             self.config.view,
+             dedup_hist=self.config.dedup_hist_dense,
+             within_cat=self.config.within_cat_dense,
++            mask_f5_zero_norm=self.config.mask_f5_zero_norm,
++            add_orth_resid_features=self.config.add_orth_resid_features,
+         )
+ 
+     def _domain_vector(self, batch: Batch) -> Tensor:
+@@ -179,24 +219,117 @@ class Ranker(nn.Module):
+             mix = F.one_hot(torch.full((n_feeds,), self.inference_domain, device=batch.device), 3).float()
+         return (mix.float() @ self.domain.weight)[:, None, :]
+ 
+-    def _context(self, batch: Batch) -> tuple[Tensor, Tensor]:
+-        """Encoded [user, history] tokens ``[B, 1 + K, d]`` and their mask."""
++    def _encode_history_inputs(self, batch: Batch) -> tuple[Tensor, Tensor, Tensor]:
++        """Embed user token ``[B, 1, d]``, history tokens ``[B, K, d]``, and base mask ``[B, 1 + K]``.
++
++        When ``use_es_deltanet=True``, uses strictly oldest-first 0-based chronological prefix indices
++        (``0, 1, ..., L_b - 1`` from the oldest valid event) instead of newest-first recency so that
++        DeltaNet states and the causal World Loss never observe how many future events follow step ``t``.
++        Newest-first recency is added afterwards strictly on the cross-attention path via ``cross_recency``.
++        """
+         history = batch.history_unit
+         n_feeds, n_events = history.shape[:2]
+         user = self.user_content(batch.user_unit)[:, None, :]
++        if self.es_deltanet is not None and n_events > 0:
++            mask_chron = torch.flip(batch.history_mask.bool(), dims=[1])
++            oldest_idx_chron = (mask_chron.long().cumsum(dim=1) - 1).clamp(0, MAX_HISTORY - 1)
++            pos_emb = self.recency(torch.flip(oldest_idx_chron, dims=[1]))
++        else:
++            pos_emb = self.recency(torch.arange(n_events, device=history.device))[None]
+         tokens = self.history_content(history) + self.event_type(batch.history_event_type) \
+             + self.event_source(batch.history_event_source) + self.category(batch.history_category) \
+-            + self.recency(torch.arange(n_events, device=history.device))[None] \
++            + pos_emb \
+             + (~batch.history_has_embedding)[..., None].float() * self.history_missing_vector
+         tokens = self.history_norm(tokens)
+-        context = torch.cat([user, tokens], 1)
+         mask = torch.cat([torch.ones(n_feeds, 1, dtype=torch.bool, device=history.device), batch.history_mask], 1)
++        return user, tokens, mask
++
++    def _encode_history(self, context_in: Tensor, mask: Tensor, *, bias: Tensor | None = None) -> Tensor:
++        context = context_in
+         for block in self.history_encoder:
+-            context = block(context, mask)
+-        return context, mask
++            context = block(context, mask, bias=bias)
++        return context
++
++    def _encode_deltanet_history(self, batch: Batch) -> tuple[Tensor, Tensor, Tensor, Tensor]:
++        """Run DeltaNet over strictly oldest-first embedded history; return ``(user, history_out, summary, base_mask)``."""
++        assert self.es_deltanet is not None
++        user, tokens, base_mask = self._encode_history_inputs(batch)
++        history_out, summary_token = self.es_deltanet(
++            tokens,
++            batch.history_mask,
++            batch.history_event_source,
++            batch.history_event_type,
++            user_token=user[:, 0, :],
++        )
++        return user, history_out, summary_token, base_mask
+ 
+-    def forward(self, batch: Batch, dense: Tensor | None = None,
+-                with_position_scores: bool = False) -> Tensor | tuple[Tensor, Tensor]:
++    def _history_for_cross(self, history_out: Tensor, batch: Batch) -> Tensor:
++        """Attach newest-first recency to DeltaNet history strictly for ranking ``cross_blocks`` (never World Loss)."""
++        if self.cross_recency is None or history_out.shape[1] == 0:
++            return history_out
++        rec_pos = torch.arange(history_out.shape[1], device=history_out.device).clamp_max(MAX_HISTORY - 1)
++        return history_out + self.cross_recency(rec_pos)[None].to(history_out.dtype) * batch.history_mask[..., None].to(history_out.dtype)
++
++    def _context(self, batch: Batch) -> tuple[Tensor, Tensor]:
++        """Encoded context tokens (``[B, 1 + K, d]`` or ``[B, 2 + K, d]`` with DeltaNet summary) and mask."""
++        if self.es_deltanet is not None:
++            user, history_out, summary_token, base_mask = self._encode_deltanet_history(batch)
++            history_cross = self._history_for_cross(history_out, batch)
++            context = torch.cat([user, summary_token, history_cross], dim=1)
++            summary_valid = batch.history_mask.any(dim=1, keepdim=True)
++            mask = torch.cat([base_mask[:, :1], summary_valid, batch.history_mask], dim=1)
++            return context, mask
++        user, tokens, base_mask = self._encode_history_inputs(batch)
++        context = torch.cat([user, tokens], dim=1)
++        return self._encode_history(context, base_mask), base_mask
++
++    def compute_me_aux_loss(
++        self,
++        batch: Batch,
++        *,
++        causal_history: Tensor | None = None,
++        context_in: Tensor | None = None,
++        mask: Tensor | None = None,
++        max_feeds: int | None = None,
++        norm_by_max_feeds: bool = False,
++    ) -> Tensor:
++        """Compute train-only causal multi-event World Loss (0 future leakage, 0 eval overhead)."""
++        if not self.training or self.me_aux_head is None:
++            ref = batch.candidate_unit if causal_history is None else causal_history
++            return ref.sum() * 0.0
++        if batch.history_unit.shape[1] < 2 or not bool((batch.history_length >= 2).any()):
++            ref = batch.candidate_unit if causal_history is None else causal_history
++            return ref.sum() * 0.0
++        if causal_history is not None:
++            return self.me_aux_head(
++                causal_history, batch, max_feeds=max_feeds, norm_by_max_feeds=norm_by_max_feeds
++            )
++        if self.es_deltanet is not None:
++            _, history_out, _, _ = self._encode_deltanet_history(batch)
++            return self.me_aux_head(
++                history_out, batch, max_feeds=max_feeds, norm_by_max_feeds=norm_by_max_feeds
++            )
++        if context_in is None or mask is None:
++            user, tokens, mask = self._encode_history_inputs(batch)
++            context_in = torch.cat([user, tokens], dim=1)
++        k_win = min(batch.history_unit.shape[1], int(self.config.me_aux_window))
++        ctx_sub = context_in[:, : 1 + k_win]
++        mask_sub = mask[:, : 1 + k_win]
++        causal_bias = build_causal_history_bias(ctx_sub.shape[1], ctx_sub.device)
++        causal_ctx = self._encode_history(ctx_sub, mask_sub, bias=causal_bias)
++        return self.me_aux_head(
++            causal_ctx[:, 1:], batch, max_feeds=max_feeds, norm_by_max_feeds=norm_by_max_feeds
++        )
++
++    def forward(
++        self,
++        batch: Batch,
++        dense: Tensor | None = None,
++        with_position_scores: bool = False,
++        return_aux: bool = False,
++        aux_max_feeds: int | None = None,
++        aux_norm_by_max_feeds: bool = False,
++    ) -> Tensor | tuple[Tensor, ...]:
+         """Score the candidates of a batch.
+ 
+         ``dense`` is the raw dense block. The trainer computes it in float32
+@@ -231,7 +364,23 @@ class Ranker(nn.Module):
+                                  "(SplitTensors.attach_finetune_extras)")
+             token = token + self.finetune_mlp(batch.finetune_extras)
+ 
+-        context, context_mask = self._context(batch)
++        want_aux = return_aux and self.training and (self.me_aux_head is not None)
++        causal_history: Tensor | None = None
++        context_in: Tensor | None = None
++        if self.es_deltanet is not None:
++            user_tok, history_out, summary_token, base_mask = self._encode_deltanet_history(batch)
++            history_cross = self._history_for_cross(history_out, batch)
++            context = torch.cat([user_tok, summary_token, history_cross], dim=1)
++            summary_valid = batch.history_mask.any(dim=1, keepdim=True)
++            context_mask = torch.cat([base_mask[:, :1], summary_valid, batch.history_mask], dim=1)
++            if want_aux:
++                causal_history = history_out
++        elif want_aux:
++            user_tok, hist_tok, context_mask = self._encode_history_inputs(batch)
++            context_in = torch.cat([user_tok, hist_tok], dim=1)
++            context = self._encode_history(context_in, context_mask)
++        else:
++            context, context_mask = self._context(batch)
+ 
+         if self.config.fp32_score_arith:
+             with full_precision(candidate):
+@@ -241,9 +390,17 @@ class Ranker(nn.Module):
+                 )
+         else:
+             cosine = torch.einsum("bmd,bkd->bmk", candidate, batch.history_unit) * batch.history_has_embedding[:, None, :]
+-        token = token + self.retrieval(candidate, batch.history_unit, batch.history_has_embedding,
+-                                       batch.history_event_type, batch.history_event_source, cosine,
+-                                       batch.candidate_no_embedding)
++        token = token + self.retrieval(
++            candidate,
++            batch.history_unit,
++            batch.history_has_embedding,
++            batch.history_event_type,
++            batch.history_event_source,
++            cosine,
++            batch.candidate_no_embedding,
++            history_item_id=batch.history_item_id,
++            history_mask=batch.history_mask,
++        )
+         if self.dual_retrieval is not None:
+             if batch.history_item_id is None:
+                 raise ValueError("use_dual_stream_ret=True requires batch.history_item_id")
+@@ -278,15 +435,21 @@ class Ranker(nn.Module):
+                 tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+             )
+ 
+-        # Attention prior of the cross blocks: cosine to the user (key 0) and to each history item.
++        # Attention prior of the cross blocks: cosine to the user (key 0), optional neutral 0 for
++        # DeltaNet summary token (key 1), and cosine to each history item.
+         if self.config.fp32_score_arith:
+             with full_precision(candidate):
+-                prior = torch.cat(
+-                    [torch.einsum("bmd,bd->bm", candidate.float(), user.float())[..., None], cosine.float()],
+-                    -1,
+-                )
++                user_prior = torch.einsum("bmd,bd->bm", candidate.float(), user.float())[..., None]
++                if self.es_deltanet is not None:
++                    prior = torch.cat([user_prior, torch.zeros_like(user_prior), cosine.float()], -1)
++                else:
++                    prior = torch.cat([user_prior, cosine.float()], -1)
+         else:
+-            prior = torch.cat([torch.einsum("bmd,bd->bm", candidate, user)[..., None], cosine], -1)
++            user_prior = torch.einsum("bmd,bd->bm", candidate, user)[..., None]
++            if self.es_deltanet is not None:
++                prior = torch.cat([user_prior, torch.zeros_like(user_prior), cosine], -1)
++            else:
++                prior = torch.cat([user_prior, cosine], -1)
+         for block_idx, (cross, among_candidates) in enumerate(zip(self.cross_blocks, self.set_blocks)):
+             token = cross(token, context_mask, context, prior)
+             if block_idx == 0 and self.peer_retrieval is not None:
+@@ -319,8 +482,26 @@ class Ranker(nn.Module):
+                 if with_position_scores and self.config.fp32_score_arith
+                 else None
+             )
++        aux_loss = (
++            self.compute_me_aux_loss(
++                batch,
++                causal_history=causal_history,
++                context_in=context_in,
++                mask=context_mask,
++                max_feeds=aux_max_feeds,
++                norm_by_max_feeds=aux_norm_by_max_feeds,
++            )
++            if want_aux
++            else (score.sum() * 0.0 if return_aux else None)
++        )
+         if with_position_scores:
+             if pos_score is None:
+                 pos_score = self.position_head(token).squeeze(-1).float()
++            if return_aux:
++                assert aux_loss is not None
++                return score.float(), pos_score.float(), aux_loss.float()
+             return score.float(), pos_score.float()
++        if return_aux:
++            assert aux_loss is not None
++            return score.float(), aux_loss.float()
+         return score.float()
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index e695e89..d05724c 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -640,6 +640,7 @@ def clean_fm_step_loss(
+     generator: torch.Generator | None = None,
+     loss_type: str = "listwise",
+     softclone_alpha: float = 1.0,
++    aux_norm_by_max_feeds: bool = False,
+ ) -> tuple[Tensor, Batch, Tensor]:
+     """Run one full Clean Online Function Matching training loss step.
+ 
+@@ -698,5 +699,7 @@ def clean_fm_step_loss(
+             feed_weight,
+             position_temperature,
+             position_loss_weight,
++            max_feeds=max_feeds,
++            norm_by_max_feeds=aux_norm_by_max_feeds,
+         )
+     return loss, sub_batch, fm_applied
+diff --git a/avito_ranker/training/loss.py b/avito_ranker/training/loss.py
+index 142a198..eaff4de 100644
+--- a/avito_ranker/training/loss.py
++++ b/avito_ranker/training/loss.py
+@@ -209,16 +209,34 @@ def mean_ovn_loss(
+     return per_feed.sum() / active.float().sum().clamp_min(1e-6)
+ 
+ 
+-def production_order_loss(position_scores: Tensor, positions: Tensor, mask: Tensor, feed_weight: Tensor,
+-                          temperature: float, weight: float) -> Tensor:
+-    """``weight`` times the feed-weighted mean of the listwise cross-entropy toward the production order.
++def production_order_loss(
++    position_scores: Tensor,
++    positions: Tensor,
++    mask: Tensor,
++    feed_weight: Tensor,
++    temperature: float,
++    weight: float,
++    *,
++    max_feeds: int | None = None,
++    norm_by_max_feeds: bool = False,
++) -> Tensor:
++    """``weight`` times the listwise cross-entropy toward the production order.
+ 
+     The target of a feed is ``softmax(-position / temperature)``: the
+     candidate the production system showed first gets the most mass, with a
+     top-heavy decay like that of the metric. ``feed_weight`` [B] is ``1 - p``
+     with ``p`` the feed's exploration probability.
++
++    When ``norm_by_max_feeds=True``, divides ``(per_feed * feed_weight).sum()``
++    by ``float(max_feeds)`` (matching :func:`ovn_listwise_loss` and
++    :func:`listwise_loss`) instead of ``feed_weight.sum()``, removing the
++    up-weighting of batches with fewer, longer feeds.
+     """
+     target = torch.softmax((-positions.float() / temperature).masked_fill(~mask, PADDING_LOGIT), 1) * mask
+     log_p = torch.log_softmax(position_scores.masked_fill(~mask, PADDING_LOGIT), 1)
+     per_feed = -(target * log_p).sum(1)
++    if norm_by_max_feeds:
++        if max_feeds is None or int(max_feeds) <= 0:
++            raise ValueError(f"norm_by_max_feeds=True requires max_feeds > 0, got {max_feeds!r}")
++        return weight * (per_feed * feed_weight).sum() / float(max_feeds)
+     return weight * (per_feed * feed_weight).sum() / feed_weight.sum().clamp_min(1e-6)
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index f65a3be..417491f 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -149,6 +149,8 @@ class TrainingRecipe:
+     fm_teacher_checkpoints: tuple[str, ...] = ()
+     loss_type: str = "listwise"
+     softclone_alpha: float = 1.0
++    aux_norm_by_max_feeds: bool = False
++    multievent_aux_weight: float = 0.0
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -169,6 +171,14 @@ class TrainingRecipe:
+             raise ValueError(f"{file}: softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
+         if softclone_alpha < 1.0 and loss_type != "ovn":
+             raise ValueError(f"{file}: softclone_alpha < 1.0 requires loss_type='ovn'")
++        aux_norm_by_max_feeds = bool(targets.get("aux_norm_by_max_feeds", model.aux_norm_by_max_feeds))
++        multievent_aux_weight = float(
++            targets.get("multievent_aux_weight", targets.get("me_aux_weight", model.multievent_aux_weight))
++        )
++        if not math.isfinite(multievent_aux_weight) or multievent_aux_weight < 0.0:
++            raise ValueError(
++                f"{file}: multievent_aux_weight must be finite and >= 0, got {multievent_aux_weight!r}"
++            )
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -198,6 +208,8 @@ class TrainingRecipe:
+             fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
+             loss_type=loss_type,
+             softclone_alpha=softclone_alpha,
++            aux_norm_by_max_feeds=aux_norm_by_max_feeds,
++            multievent_aux_weight=multievent_aux_weight,
+         )
+         if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+@@ -218,6 +230,10 @@ class TrainingRecipe:
+             skip.add("loss_type")
+         if self.softclone_alpha == 1.0:
+             skip.add("softclone_alpha")
++        if not self.aux_norm_by_max_feeds:
++            skip.add("aux_norm_by_max_feeds")
++        if self.multievent_aux_weight == 0.0:
++            skip.add("multievent_aux_weight")
+         values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+@@ -292,12 +308,44 @@ class RunFiles:
+         refuse_existing(self.checkpoint, *self.predictions.values())
+ 
+ 
++def me_aux_loss_weight(
++    recipe: TrainingRecipe,
++    position_loss_weight: float,
++    aux_loss_weight: float | None = None,
++) -> float:
++    """World aux weight: constant ``recipe.multievent_aux_weight`` before cooldown, linear decay to 0.0 in cooldown."""
++    if aux_loss_weight is not None:
++        return max(0.0, float(aux_loss_weight))
++    if recipe.multievent_aux_weight <= 0.0:
++        return 0.0
++    if recipe.position_weight > recipe.position_weight_end:
++        decay_left = min(
++            1.0,
++            max(
++                0.0,
++                (float(position_loss_weight) - recipe.position_weight_end)
++                / (recipe.position_weight - recipe.position_weight_end),
++            ),
++        )
++        sqrt_progress = 1.0 - decay_left
++        linear_left = max(0.0, 1.0 - sqrt_progress * sqrt_progress)
++        return float(recipe.multievent_aux_weight) * linear_left
++    return float(recipe.multievent_aux_weight)
++
++
+ # ----------------------------------------------------------------------------- one step
+-def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher: Tensor | None,
+-                  exploration: Tensor, position_loss_weight: float,
+-                  online_teacher: FrozenTeacher | None = None,
+-                  fm_generator: torch.Generator | None = None) -> Tensor:
+-    """The loss of one batch: the main listwise loss plus the weighted production-order loss."""
++def training_loss(
++    model: Ranker,
++    batch: Batch,
++    recipe: TrainingRecipe,
++    teacher: Tensor | None,
++    exploration: Tensor,
++    position_loss_weight: float,
++    online_teacher: FrozenTeacher | None = None,
++    fm_generator: torch.Generator | None = None,
++    aux_loss_weight: float | None = None,
++) -> Tensor:
++    """The loss of one batch: the main listwise loss plus production-order loss and optional world aux loss."""
+     if online_teacher is not None and recipe.fm_prob > 0.0:
+         fm_cfg = FMConfig(
+             fm_prob=recipe.fm_prob,
+@@ -320,11 +368,25 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             generator=fm_generator,
+             loss_type=recipe.loss_type,
+             softclone_alpha=recipe.softclone_alpha,
++            aux_norm_by_max_feeds=recipe.aux_norm_by_max_feeds,
+         )
+         return loss
++    eff_aux_w = me_aux_loss_weight(recipe, position_loss_weight, aux_loss_weight)
++    use_aux = eff_aux_w > 0.0 and getattr(model, "me_aux_head", None) is not None and model.training
+     dense = model.dense_features(batch)
+     with torch.autocast(batch.device.type, dtype=torch.bfloat16):
+-        scores, position_scores = model(batch, dense, with_position_scores=True)
++        if use_aux:
++            scores, position_scores, me_aux = model(
++                batch,
++                dense,
++                with_position_scores=True,
++                return_aux=True,
++                aux_max_feeds=recipe.max_feeds,
++                aux_norm_by_max_feeds=recipe.aux_norm_by_max_feeds,
++            )
++        else:
++            scores, position_scores = model(batch, dense, with_position_scores=True)
++            me_aux = None
+     mask = batch.candidate_mask
+     target = batch.target
+     if recipe.loss_type not in LOSS_TYPES:
+@@ -350,8 +412,19 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             target = distillation_target(target, teacher[batch.candidate_row], mask, recipe.teacher_weight)
+         loss = listwise_loss(scores, target, mask, recipe.max_feeds)
+     feed_weight = 1 - exploration[batch.feed_index]
+-    return loss + production_order_loss(position_scores, batch.position, mask, feed_weight,
+-                                        recipe.position_temperature, position_loss_weight)
++    total_loss = loss + production_order_loss(
++        position_scores,
++        batch.position,
++        mask,
++        feed_weight,
++        recipe.position_temperature,
++        position_loss_weight,
++        max_feeds=recipe.max_feeds,
++        norm_by_max_feeds=recipe.aux_norm_by_max_feeds,
++    )
++    if me_aux is not None:
++        total_loss = total_loss + eff_aux_w * me_aux.float()
++    return total_loss
+ 
+ 
+ def holdout_ndcg(model: Ranker, train: SplitTensors, holdout: np.ndarray, holdout_rows: np.ndarray) -> float:
+@@ -462,8 +535,13 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+ 
+     model = Ranker(config).to(device)
+     model.set_dense_scaling(*dense_statistics(
+-        train, feeds, config.view,
+-        dedup_hist=config.dedup_hist_dense, within_cat=config.within_cat_dense,
++        train,
++        feeds,
++        config.view,
++        dedup_hist=config.dedup_hist_dense,
++        within_cat=config.within_cat_dense,
++        mask_f5_zero_norm=config.mask_f5_zero_norm,
++        add_orth_resid_features=config.add_orth_resid_features,
+     ))
+     train.set_domain_mix(exploration_np)
+     exploration = torch.from_numpy(exploration_np).to(device)
+diff --git a/tests/test_deltanet_twin_world.py b/tests/test_deltanet_twin_world.py
+new file mode 100644
+index 0000000..513ce7e
+--- /dev/null
++++ b/tests/test_deltanet_twin_world.py
+@@ -0,0 +1,996 @@
++"""CPU unit & integration tests for Bet #3:
++ES-Gated Multi-Scale DeltaNet + TWIN(8+8) Split-Quota Retrieval + Gram-Schmidt Orth Features
+++ Causal Next-Event InfoNCE World Loss + denomfix512 + mask_f5_zero_norm (0% hivaze-KD).
++"""
++from __future__ import annotations
++
++import math
++import time
++from pathlib import Path
++
++import numpy as np
++import pytest
++import torch
++import torch.nn.functional as F
++
++from avito_ranker.data.loader import SplitTensors
++from avito_ranker.model import (
++    Batch,
++    Ranker,
++    RankerConfig,
++    build_ranker,
++    dense_features,
++    dense_statistics,
++    load_ranker,
++    load_recipe,
++    read_checkpoint,
++    save_checkpoint,
++)
++from avito_ranker.model.blocks import (
++    ESGatedDeltaNet,
++    HistoryRetrieval,
++    MultiEventAuxHead,
++    _deltanet_chunked,
++    _deltanet_sequential,
++    twin_split_inputs,
++)
++from avito_ranker.model.config import N_CATEGORIES, N_EVENT_SOURCES, N_EVENT_TYPES
++from avito_ranker.model.inputs import InputView
++from avito_ranker.training.finetune import FinetuneRecipe, train_fold_model
++from avito_ranker.training.loss import production_order_loss
++from avito_ranker.training.optim import build_optimizers
++from avito_ranker.training.predict import predict
++from avito_ranker.training.train import TrainingRecipe, me_aux_loss_weight, training_loss
++
++RECIPE_DIR = Path(__file__).resolve().parents[1] / "configs" / "recipes"
++
++
++def _unit(x: torch.Tensor) -> torch.Tensor:
++    return x / x.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++
++
++def _synthetic_batch(
++    view: InputView,
++    *,
++    batch_size: int = 4,
++    n_cand: int = 8,
++    n_hist: int = 24,
++    seed: int = 7,
++    n_finetune_extras: int = 0,
++) -> Batch:
++    gen = torch.Generator().manual_seed(seed)
++    cand_emb = torch.randn(batch_size, n_cand, 128, generator=gen) * 20.0
++    hist_emb = torch.randn(batch_size, n_hist, 128, generator=gen) * 20.0
++    user_emb = torch.randn(batch_size, 128, generator=gen) * 20.0
++
++    cand_mask = torch.ones(batch_size, n_cand, dtype=torch.bool)
++    if n_cand >= 4:
++        cand_mask[0, -1:] = False
++    hist_mask = torch.ones(batch_size, n_hist, dtype=torch.bool)
++    if batch_size >= 2 and n_hist >= 6:
++        hist_mask[1, -3:] = False
++    if batch_size >= 3 and n_hist >= 10:
++        hist_mask[2, -6:] = False
++
++    cand_no_emb = torch.zeros(batch_size, n_cand, dtype=torch.bool)
++    hist_has_emb = hist_mask.clone()
++    cand_cat = torch.randint(0, N_CATEGORIES, (batch_size, n_cand), generator=gen, dtype=torch.long)
++    hist_cat = torch.randint(0, N_CATEGORIES, (batch_size, n_hist), generator=gen, dtype=torch.long)
++    cand_num = torch.randn(batch_size, n_cand, 5, generator=gen)
++    cand_num[..., 4] = torch.rand(batch_size, n_cand, generator=gen) * 5.0 + 0.5
++    cand_num[:, -1, 4] = 0.0
++
++    hist_et = torch.randint(1, N_EVENT_TYPES + 1, (batch_size, n_hist), generator=gen, dtype=torch.long)
++    hist_es = torch.randint(0, 6, (batch_size, n_hist), generator=gen, dtype=torch.long)
++    # Mix es == 1 (~50%) and es != 1 (~50%)
++    hist_es[:, ::2] = 1
++    hist_item_id = torch.randint(1, 5000, (batch_size, n_hist), generator=gen, dtype=torch.long)
++    cand_item_id = torch.randint(5001, 10000, (batch_size, n_cand), generator=gen, dtype=torch.long)
++
++    inputs = torch.randn(batch_size, n_cand, view.n_inputs, generator=gen) * 0.5
++    target = torch.zeros(batch_size, n_cand, dtype=torch.float32)
++    target[:, 0] = 1.0
++    position = torch.arange(n_cand, dtype=torch.long)[None, :].expand(batch_size, n_cand).clone()
++    domain_mix = torch.tensor([0.7, 0.3, 0.0], dtype=torch.float32)[None, :].expand(batch_size, 3).clone()
++    cand_row = torch.arange(batch_size * n_cand, dtype=torch.long).view(batch_size, n_cand)
++    extras = (
++        torch.randn(batch_size, n_cand, n_finetune_extras, generator=gen)
++        if n_finetune_extras > 0
++        else None
++    )
++    return Batch(
++        feed_index=torch.arange(batch_size, dtype=torch.long),
++        feed_size=cand_mask.sum(dim=1),
++        history_length=hist_mask.sum(dim=1),
++        is_anonymous=torch.zeros(batch_size, dtype=torch.bool),
++        candidate_mask=cand_mask,
++        candidate_row=cand_row,
++        candidate_embedding=cand_emb,
++        candidate_unit=_unit(cand_emb),
++        candidate_no_embedding=cand_no_emb,
++        candidate_category=cand_cat,
++        candidate_numeric=cand_num,
++        history_mask=hist_mask,
++        history_unit=_unit(hist_emb) * hist_has_emb[..., None].float(),
++        history_has_embedding=hist_has_emb,
++        history_category=hist_cat,
++        history_event_type=hist_et,
++        history_event_source=hist_es,
++        user_embedding=user_emb,
++        user_unit=_unit(user_emb),
++        inputs=inputs,
++        target=target,
++        position=position,
++        domain_mix=domain_mix,
++        finetune_extras=extras,
++        history_item_id=hist_item_id,
++        candidate_item_id=cand_item_id,
++    )
++
++
++def _bet3_config(
++    *,
++    d_model: int = 64,
++    n_heads: int = 4,
++    delta_n_heads: int = 6,
++    delta_head_dim: int = 32,
++    delta_chunk_size: int = 32,
++    n_blocks: int = 1,
++    retrieval_slots: int = 16,
++    n_finetune_extras: int = 0,
++) -> RankerConfig:
++    base = load_recipe("full_dualstream")
++    return RankerConfig(
++        view=base.view,
++        d_model=d_model,
++        n_heads=n_heads,
++        n_history_layers=1,
++        n_blocks=n_blocks,
++        ffn_multiplier=2,
++        dropout=0.0,
++        retrieval_slots=retrieval_slots,
++        n_finetune_extras=n_finetune_extras,
++        use_dual_stream_ret=True,
++        fp32_score_arith=True,
++        dedup_hist_dense=True,
++        within_cat_dense=True,
++        softclone_alpha=0.25,
++        use_es_deltanet=True,
++        delta_n_heads=delta_n_heads,
++        delta_head_dim=delta_head_dim,
++        delta_chunk_size=delta_chunk_size,
++        retrieval_mode="twin_split",
++        mask_f5_zero_norm=True,
++        add_orth_resid_features=True,
++        aux_norm_by_max_feeds=True,
++        use_me_aux=True,
++        me_aux_tau=0.07,
++        me_aux_per_feed=16,
++        me_aux_max_samples=512,
++        me_aux_window=256,
++        me_aux_important_weight=2.0,
++    )
++
++
++def _make_fake_split(
++    view: InputView,
++    *,
++    n_feeds: int = 10,
++    n_cand_per_feed: int = 8,
++    n_hist: int = 20,
++    n_extras: int = 42,
++    seed: int = 23,
++) -> SplitTensors:
++    rng = np.random.default_rng(seed)
++    sizes = np.full(n_feeds, n_cand_per_feed, dtype=np.int64)
++    offsets = np.arange(n_feeds, dtype=np.int64) * n_cand_per_feed
++    hist_lengths = np.full(n_feeds, n_hist, dtype=np.int64)
++    hist_offsets = np.arange(n_feeds, dtype=np.int64) * n_hist
++    n_cand = int(sizes.sum())
++    n_h = int(hist_lengths.sum())
++    n_items = 128
++
++    item_table = torch.from_numpy(rng.integers(-50, 50, size=(n_items, 128)).astype(np.int8))
++    user_emb = torch.from_numpy(rng.integers(-50, 50, size=(n_feeds, 128)).astype(np.int8))
++    cand_emb_row = torch.from_numpy(rng.integers(0, n_items, size=n_cand).astype(np.int32))
++    cand_cat = torch.from_numpy(rng.integers(0, min(8, N_CATEGORIES), size=n_cand).astype(np.int16))
++    cand_num = torch.from_numpy(rng.normal(0.0, 1.0, size=(n_cand, 5)).astype(np.float32))
++    cand_num[:, 4] = torch.from_numpy((rng.random(n_cand) * 4.0 + 0.5).astype(np.float32))
++    cand_num[::7, 4] = 0.0
++
++    targets_np = np.zeros(n_cand, dtype=np.float32)
++    for f in range(n_feeds):
++        targets_np[offsets[f] + int(rng.integers(0, n_cand_per_feed))] = 1.0
++    cand_target = torch.from_numpy(targets_np.astype(np.int8))
++
++    hist_emb_row = torch.from_numpy(rng.integers(0, n_items, size=n_h).astype(np.int32))
++    hist_cat = torch.from_numpy(rng.integers(0, min(8, N_CATEGORIES), size=n_h).astype(np.int16))
++    hist_et = torch.from_numpy(rng.integers(1, N_EVENT_TYPES + 1, size=n_h).astype(np.int8))
++    hist_es = torch.from_numpy(rng.integers(0, 6, size=n_h).astype(np.int8))
++    hist_item_id = torch.from_numpy(rng.integers(1, 5000, size=n_h).astype(np.int32))
++    inputs = rng.normal(0.0, 1.0, size=(n_cand, view.n_inputs)).astype(np.float16)
++
++    split = SplitTensors(
++        name="val",
++        view=view,
++        device=torch.device("cpu"),
++        max_history=256,
++        feed_sizes=sizes,
++        history_lengths=hist_lengths,
++        candidate_offsets=offsets,
++        user_ids=np.arange(1, n_feeds + 1, dtype=np.int64),
++        targets=targets_np,
++        feed_size=torch.from_numpy(sizes),
++        history_length=torch.from_numpy(hist_lengths),
++        candidate_offset=torch.from_numpy(offsets),
++        history_offset=torch.from_numpy(hist_offsets),
++        user_embedding=user_emb,
++        is_anonymous=torch.zeros(n_feeds, dtype=torch.bool),
++        candidate_embedding_row=cand_emb_row,
++        candidate_category=cand_cat,
++        candidate_numeric=cand_num,
++        candidate_target=cand_target,
++        candidate_position=None,
++        history_embedding_row=hist_emb_row,
++        history_category=hist_cat,
++        history_event_type=hist_et,
++        history_event_source=hist_es,
++        item_table=item_table,
++        inputs=torch.from_numpy(inputs),
++        history_item_id=hist_item_id,
++    )
++    split.finetune_extras = torch.from_numpy(rng.normal(0.0, 1.0, size=(n_cand, n_extras)).astype(np.float32))
++    return split
++
++
++# ---------------------------------------------------------------------------
++# 1. Strict causality of ES-Gated DeltaNet & zero future leakage in InfoNCE
++# ---------------------------------------------------------------------------
++def test_es_deltanet_strict_causality_and_asymmetric_beta_init():
++    torch.manual_seed(11)
++    B, H, D = 4, 48, 64
++    block = ESGatedDeltaNet(d=D, n_heads=6, head_dim=32, chunk_size=16, dropout=0.0).eval()
++
++    x = torch.randn(B, H, D)
++    mask = torch.ones(B, H, dtype=torch.bool)
++    mask[1, 30:] = False
++    mask[2, 10:] = False
++    es = torch.randint(0, 6, (B, H))
++    es[:, ::2] = 1
++    et = torch.randint(1, N_EVENT_TYPES + 1, (B, H))
++    user_tok = torch.randn(B, D)
++
++    # Check asymmetric initial beta: es == 1 -> ~0.25, es != 1 -> ~0.70.
++    with torch.no_grad():
++        x_norm = block.in_norm(x)
++        log_alpha, beta = block.compute_gates(x_norm, es, et)
++        alpha = log_alpha.exp()
++        es1_mask = (es == 1)[:, None, :].expand_as(beta)
++        non_es1_mask = (es != 1)[:, None, :].expand_as(beta)
++        mean_beta_es1 = beta[es1_mask].mean().item()
++        mean_beta_other = beta[non_es1_mask].mean().item()
++        assert 0.21 <= mean_beta_es1 <= 0.29, f"expected es==1 beta ~ 0.25, got {mean_beta_es1:.4f}"
++        assert 0.66 <= mean_beta_other <= 0.74, f"expected es!=1 beta ~ 0.70, got {mean_beta_other:.4f}"
++        # Multi-scale alpha: head 0 decays fastest, last head remembers longest.
++        head_alphas = alpha.mean(dim=(0, 2))
++        assert torch.all(head_alphas[1:] > head_alphas[:-1])
++
++    # Perturbing newest event (index 0) MUST NOT change older positions 1..H-1 (diff == 0 < 1e-6).
++    y_base, sum_base = block(x, mask, es, et, user_token=user_tok)
++    x_pert = x.clone()
++    es_pert = es.clone()
++    et_pert = et.clone()
++    x_pert[:, 0] = x_pert[:, 0] + 15.0
++    es_pert[:, 0] = (es_pert[:, 0] + 3) % N_EVENT_SOURCES
++    et_pert[:, 0] = (et_pert[:, 0] % N_EVENT_TYPES) + 1
++
++    y_pert, sum_pert = block(x_pert, mask, es_pert, et_pert, user_token=user_tok)
++    older_diff = (y_base[:, 1:] - y_pert[:, 1:]).abs().max().item()
++    assert older_diff < 1e-7, f"future leak from history[0] into older positions: max diff {older_diff}"
++    # Position 0 and summary_token MUST respond to history[0]!
++    assert (y_base[:, 0] - y_pert[:, 0]).abs().max().item() > 1e-2
++    assert (sum_base - sum_pert).abs().max().item() > 1e-4
++
++    # Perturbing an intermediate future event j_cut=10 MUST NOT affect strictly older positions 11..H-1.
++    x_mid = x.clone()
++    x_mid[:, :11] = x_mid[:, :11] - 7.5
++    y_mid, _ = block(x_mid, mask, es, et, user_token=user_tok)
++    assert (y_base[:, 11:] - y_mid[:, 11:]).abs().max().item() < 1e-7
++
++    # Gradient test: d(y[:, j_target]) / d(x[:, :j_target]) MUST be identically 0.0 (< 1e-7).
++    x_grad = x.clone().requires_grad_(True)
++    y_g, _ = block(x_grad, mask, es, et, user_token=user_tok)
++    j_target = 12
++    y_g[:, j_target].sum().backward()
++    assert x_grad.grad is not None
++    future_grad = x_grad.grad[:, :j_target].abs().max().item()
++    past_grad = x_grad.grad[:, j_target:].abs().max().item()
++    assert future_grad < 1e-7, f"non-zero gradient from future positions: {future_grad}"
++    assert past_grad > 1e-5, "expected non-zero gradient from past/self positions"
++
++
++def test_multievent_world_loss_zero_future_leak_and_2x_weighting():
++    torch.manual_seed(17)
++    cfg = _bet3_config(d_model=64, n_heads=4, n_blocks=1)
++    model = Ranker(cfg).train()
++    batch = _synthetic_batch(cfg.view, batch_size=3, n_cand=6, n_hist=20, seed=19)
++
++    # Gradient leak test: state y_t (position t = 5, predicting next event t-1 = 4) MUST have 0 grad wrt history[0..4].
++    user_tok, hist_tok, _ = model._encode_history_inputs(batch)
++    hist_tok_req = hist_tok.detach().clone().requires_grad_(True)
++    assert model.es_deltanet is not None
++    history_out, _ = model.es_deltanet(
++        hist_tok_req,
++        batch.history_mask,
++        batch.history_event_source,
++        batch.history_event_type,
++        user_token=user_tok[:, 0, :].detach(),
++    )
++    # Next-event prediction at transition j=4 uses history_out[:, 5] to predict batch.history_unit[:, 4].
++    assert model.me_aux_head is not None
++    feat = model.me_aux_head.norm(history_out[:, 5].float())
++    pred = F.normalize(model.me_aux_head.emb_proj(feat), dim=-1)
++    tgt = F.normalize(batch.history_unit[:, 4].float(), dim=-1)
++    loss_step = -(pred * tgt).sum()
++    loss_step.backward()
++    assert hist_tok_req.grad is not None
++    assert hist_tok_req.grad[:, :5].abs().max().item() < 1e-7
++    assert hist_tok_req.grad[:, 5:].abs().max().item() > 1e-5
++
++    # Verify exact 2x weighting of important transitions (cat_{t+1} != cat_t OR es_{t+1} != 1).
++    head = MultiEventAuxHead(d=32, tau=0.1, per_feed_samples=2, max_batch_samples=64, window=3, important_weight=2.0)
++    # Construct deterministic 2-feed batch with K=3 -> exactly 2 valid transitions per feed (j=0 and j=1).
++    b2 = _synthetic_batch(cfg.view, batch_size=2, n_cand=4, n_hist=3, seed=29)
++    b2.history_mask.fill_(True)
++    b2.history_has_embedding.fill_(True)
++    # Feed 0: j=0 (cat 1 -> 1, es_0=1 -> weight 1.0); j=1 (cat 2 -> 1, es_1=1 -> cat shift -> weight 2.0)
++    b2.history_category[0] = torch.tensor([1, 1, 2])
++    b2.history_event_source[0] = torch.tensor([1, 1, 1])
++    # Feed 1: j=0 (cat 3 -> 3, es_0=0 != 1 -> weight 2.0); j=1 (cat 3 -> 3, es_1=1 -> weight 1.0)
++    b2.history_category[1] = torch.tensor([3, 3, 3])
++    b2.history_event_source[1] = torch.tensor([0, 1, 1])
++
++    causal_h = torch.randn(2, 3, 32, requires_grad=True)
++    torch.manual_seed(0)
++    loss_w2 = head(causal_h, b2)
++
++    head_w1 = MultiEventAuxHead(d=32, tau=0.1, per_feed_samples=2, max_batch_samples=64, window=3, important_weight=1.0)
++    head_w1.load_state_dict(head.state_dict())
++    torch.manual_seed(0)
++    loss_w1 = head_w1(causal_h, b2)
++    assert torch.isfinite(loss_w2) and torch.isfinite(loss_w1)
++    assert abs(loss_w2.item() - loss_w1.item()) > 1e-4, "2x transition weighting had no effect!"
++
++    # Eval mode: zero aux loss and zero overhead.
++    model.eval()
++    with torch.no_grad():
++        s_plain = model(batch)
++        s_with_aux, aux_eval = model(batch, return_aux=True)
++    assert torch.equal(s_plain, s_with_aux)
++    assert aux_eval.item() == 0.0
++
++
++# ---------------------------------------------------------------------------
++# 2. Chunked vs Sequential equivalence (< 1e-4), FP32/BF16 stability & CPU timing
++# ---------------------------------------------------------------------------
++def test_deltanet_chunked_vs_sequential_equivalence_bf16_and_speed():
++    torch.manual_seed(42)
++    B, H, D = 32, 256, 192
++    block = ESGatedDeltaNet(d=D, n_heads=6, head_dim=32, chunk_size=32, dropout=0.0).eval()
++
++    x = torch.randn(B, H, D)
++    mask = torch.ones(B, H, dtype=torch.bool)
++    # Mix full H=256, partial lengths (0, 1, 7, 32, 33, 100), and chunk boundaries!
++    lengths = [256, 0, 1, 7, 31, 32, 33, 64, 100, 129, 200, 255]
++    for i, length in enumerate(lengths):
++        if length < H:
++            mask[i, length:] = False
++    es = torch.randint(0, N_EVENT_SOURCES, (B, H))
++    es[:, ::3] = 1
++    et = torch.randint(1, N_EVENT_TYPES + 1, (B, H))
++    user_tok = torch.randn(B, D)
++
++    with torch.no_grad():
++        y_seq, s_seq = block(x, mask, es, et, user_token=user_tok, use_chunked=False)
++        y_chk, s_chk = block(x, mask, es, et, user_token=user_tok, use_chunked=True)
++
++    y_diff = (y_seq - y_chk).abs().max().item()
++    s_diff = (s_seq - s_chk).abs().max().item()
++    assert y_diff < 1e-4, f"chunked vs sequential y diff {y_diff:.2e} >= 1e-4"
++    assert s_diff < 1e-4, f"chunked vs sequential summary diff {s_diff:.2e} >= 1e-4"
++    assert torch.isfinite(y_chk).all() and torch.isfinite(s_chk).all()
++    # Empty history row (i=1, length=0): summary_token is strictly 0.0.
++    assert torch.equal(s_chk[1], torch.zeros_like(s_chk[1]))
++
++    # Degenerate worst-case check: constant unit keys, alpha=1, beta=1.
++    q_deg = torch.randn(2, 6, 96, 32)
++    k_deg = F.normalize(torch.ones(2, 6, 96, 32), dim=-1)
++    v_deg = torch.randn(2, 6, 96, 32)
++    la_deg = torch.zeros(2, 6, 96)
++    b_deg = torch.ones(2, 6, 96)
++    yd_s, sd_s = _deltanet_sequential(q_deg, k_deg, v_deg, la_deg, b_deg)
++    yd_c, sd_c = _deltanet_chunked(q_deg, k_deg, v_deg, la_deg, b_deg, chunk_size=32)
++    assert (yd_s - yd_c).abs().max().item() < 1e-4
++    assert (sd_s - sd_c).abs().max().item() < 1e-4
++
++    # Backward gradient equivalence on smaller shape for speed.
++    x_s = x[:4, :96].clone().requires_grad_(True)
++    x_c = x[:4, :96].clone().requires_grad_(True)
++    ys, ss = block(x_s, mask[:4, :96], es[:4, :96], et[:4, :96], user_tok[:4], use_chunked=False)
++    (ys.sum() + ss.sum()).backward()
++    yc, sc = block(x_c, mask[:4, :96], es[:4, :96], et[:4, :96], user_tok[:4], use_chunked=True)
++    (yc.sum() + sc.sum()).backward()
++    assert x_s.grad is not None and x_c.grad is not None
++    assert (x_s.grad - x_c.grad).abs().max().item() < 1e-4
++
++    # BF16 autocast stability on full H=256 (0 NaN/Inf in forward + backward).
++    block.train()
++    x_bf = x.clone().requires_grad_(True)
++    u_bf = user_tok.clone().requires_grad_(True)
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        y_bf, s_bf = block(x_bf, mask, es, et, user_token=u_bf, use_chunked=True)
++        loss_bf = y_bf.float().pow(2).mean() + s_bf.float().pow(2).mean()
++    assert torch.isfinite(y_bf).all() and torch.isfinite(s_bf).all() and torch.isfinite(loss_bf)
++    loss_bf.backward()
++    assert x_bf.grad is not None and torch.isfinite(x_bf.grad).all()
++    for name, p in block.named_parameters():
++        if p.grad is not None:
++            assert torch.isfinite(p.grad).all(), f"non-finite grad in {name} under BF16!"
++
++    # CPU speed check on [B=32, H=256, d=192]: chunked must beat sequential clearly.
++    block.eval()
++    t0 = time.perf_counter()
++    x_t1 = x.clone().requires_grad_(True)
++    y1, s1 = block(x_t1, mask, es, et, user_tok, use_chunked=True)
++    (y1.sum() + s1.sum()).backward()
++    dt_chunked_ms = (time.perf_counter() - t0) * 1000.0
++
++    t0 = time.perf_counter()
++    x_t2 = x.clone().requires_grad_(True)
++    y2, s2 = block(x_t2, mask, es, et, user_tok, use_chunked=False)
++    (y2.sum() + s2.sum()).backward()
++    dt_seq_ms = (time.perf_counter() - t0) * 1000.0
++    assert dt_chunked_ms < dt_seq_ms, f"expected chunked ({dt_chunked_ms:.1f}ms) < sequential ({dt_seq_ms:.1f}ms)"
++    # Also handle K == 0 cleanly.
++    y_empty, s_empty = block(
++        torch.zeros(2, 0, D),
++        torch.zeros(2, 0, dtype=torch.bool),
++        torch.zeros(2, 0, dtype=torch.long),
++        torch.zeros(2, 0, dtype=torch.long),
++        user_tok[:2],
++    )
++    assert y_empty.shape == (2, 0, D) and s_empty.shape == (2, 1, D)
++    assert torch.equal(s_empty, torch.zeros(2, 1, D))
++
++
++# ---------------------------------------------------------------------------
++# 3. TWIN(8+8) Split-Quota Retrieval + Fallback + Dedup + Separate Clocks
++# ---------------------------------------------------------------------------
++def test_twin_split_quota_fallback_dedup_and_separate_clocks():
++    # Case A: 20 strong es==1 (cos ~ 0.99) + 5 weak es!=1 (cos ~ 0.10) -> ALL 5 es!=1 + 11 es==1 = 16, 0 dups!
++    K_a = 25
++    item_id_a = torch.arange(100, 100 + K_a, dtype=torch.long)[None, :]
++    es_a = torch.ones(1, K_a, dtype=torch.long)
++    es_a[0, 20:] = 2  # 5 search events buried behind 20 es==1 events
++    et_a = torch.ones(1, K_a, dtype=torch.long)
++    valid_a = torch.ones(1, K_a, dtype=torch.bool)
++    cos_a = torch.full((1, 2, K_a), 0.99, dtype=torch.float32)
++    cos_a[0, :, :20] = torch.linspace(0.99, 0.80, 20)[None, :]
++    cos_a[0, :, 20:] = torch.linspace(0.15, 0.05, 5)[None, :]  # much weaker cosine than all 20 es==1!
++
++    rep_a, rep_b, meta_a, rank_a = twin_split_inputs(item_id_a, et_a, es_a, valid_a)
++    slot_a, _, elig_a = HistoryRetrieval.select_twin_slots(cos_a, rep_a, rep_b, n_slots=16)
++    assert slot_a.shape == (1, 2, 16)
++    assert elig_a.all()
++    chosen_0 = slot_a[0, 0].tolist()
++    assert len(set(chosen_0)) == 16  # 16 distinct slots
++    chosen_items_0 = item_id_a[0, slot_a[0, 0]].tolist()
++    assert len(set(chosen_items_0)) == 16  # 0 duplicate item_ids
++    chosen_es_0 = es_a[0, slot_a[0, 0]]
++    assert int((chosen_es_0 != 1).sum().item()) == 5  # ALL 5 es!=1 guaranteed!
++    assert int((chosen_es_0 == 1).sum().item()) == 11  # fallback fills remaining 11 with best es==1!
++    assert set(range(20, 25)).issubset(set(chosen_0))
++    # Verify the 11 es==1 chosen are the top-11 highest cosine (indices 0..10).
++    assert set(i for i in chosen_0 if i < 20) == set(range(11))
++
++    # Case B: 12 unique es!=1 + 12 unique es==1 -> exact 8 + 8 = 16!
++    K_b = 24
++    item_id_b = torch.arange(200, 200 + K_b, dtype=torch.long)[None, :]
++    es_b = torch.cat([torch.ones(1, 12, dtype=torch.long), torch.zeros(1, 12, dtype=torch.long)], dim=1)
++    et_b = torch.full((1, K_b), 2, dtype=torch.long)
++    valid_b = torch.ones(1, K_b, dtype=torch.bool)
++    cos_b = torch.cat([torch.linspace(0.99, 0.88, 12), torch.linspace(0.50, 0.10, 12)])[None, None, :]
++    rep_a_b, rep_b_b, _, _ = twin_split_inputs(item_id_b, et_b, es_b, valid_b)
++    slot_b, _, elig_b = HistoryRetrieval.select_twin_slots(cos_b, rep_a_b, rep_b_b, n_slots=16)
++    assert elig_b.all()
++    chosen_es_b = es_b[0, slot_b[0, 0]]
++    assert int((chosen_es_b != 1).sum().item()) == 8
++    assert int((chosen_es_b == 1).sum().item()) == 8
++    assert len(set(item_id_b[0, slot_b[0, 0]].tolist())) == 16
++
++    # Case C: Duplicate item_id across es==1 (newer) and es!=1 (older) -> deduplicated once into es!=1!
++    item_id_c = torch.tensor([[777, 888, 777, 999, 777]])
++    es_c = torch.tensor([[1, 1, 0, 2, 0]])
++    et_c = torch.tensor([[1, 2, 3, 4, 5]])
++    valid_c = torch.ones(1, 5, dtype=torch.bool)
++    ra_c, rb_c, meta_c, _ = twin_split_inputs(item_id_c, et_c, es_c, valid_c)
++    assert ra_c[0].tolist() == [False, False, True, True, False]  # item 777 kept at newest es!=1 (pos 2)
++    assert rb_c[0].tolist() == [False, True, False, False, False]  # item 888 in es==1 (pos 1)
++    # Meta at pos 2 (item 777) aggregates all 3 occurrences (et 1, 3, 5)!
++    assert math.isclose(meta_c[0, 2, 0].item(), math.log1p(3.0), rel_tol=1e-5)
++    assert meta_c[0, 2, 1].item() == 1.0 and meta_c[0, 2, 3].item() == 1.0 and meta_c[0, 2, 5].item() == 1.0
++
++    # Case D: Separate recency clock r_A(k) is strictly invariant to prepending 40 es==1 events!
++    n_search = 5
++    items_base = torch.arange(1000, 1000 + n_search, dtype=torch.long)[None, :]
++    es_base = torch.tensor([[0, 2, 3, 0, 4]], dtype=torch.long)
++    et_base = torch.ones(1, n_search, dtype=torch.long)
++    _, _, _, rank_base = twin_split_inputs(items_base, et_base, es_base, torch.ones(1, n_search, dtype=torch.bool))
++
++    n_noise = 40
++    items_flood = torch.cat([torch.arange(5000, 5000 + n_noise, dtype=torch.long)[None, :], items_base], dim=1)
++    es_flood = torch.cat([torch.ones(1, n_noise, dtype=torch.long), es_base], dim=1)
++    et_flood = torch.ones(1, n_noise + n_search, dtype=torch.long)
++    ra_f, _, _, rank_flood = twin_split_inputs(
++        items_flood, et_flood, es_flood, torch.ones(1, n_noise + n_search, dtype=torch.bool)
++    )
++    assert rank_base[0].tolist() == [0, 1, 2, 3, 4]
++    assert rank_flood[0, n_noise:].tolist() == [0, 1, 2, 3, 4]
++    assert ra_f[0, n_noise:].all()
++
++    # Forward pass of HistoryRetrieval(retrieval_mode="twin_split") is finite and zero at init.
++    retr = HistoryRetrieval(d=64, n_slots=16, dropout=0.0, retrieval_mode="twin_split").eval()
++    cand_u = _unit(torch.randn(1, 2, 128))
++    hist_u = _unit(torch.randn(1, K_a, 128))
++    out = retr(
++        cand_u,
++        hist_u,
++        valid_a,
++        et_a,
++        es_a,
++        cos_a,
++        torch.zeros(1, 2, dtype=torch.bool),
++        history_item_id=item_id_a,
++        history_mask=valid_a,
++    )
++    assert out.shape == (1, 2, 64) and torch.isfinite(out).all()
++    assert torch.equal(out, torch.zeros_like(out))  # zero-init output layer
++
++
++# ---------------------------------------------------------------------------
++# 4. f5 > 0 mask + Gram-Schmidt orth features + denomfix512 + backward compat + FT roundtrip
++# ---------------------------------------------------------------------------
++def test_f5_mask_and_gram_schmidt_orth_resid_features():
++    view = load_recipe("full_dualstream").view
++
++    # --- Part A: f5 > 0 mask invariance ---
++    base_pos_f5 = torch.tensor([1.0, 2.5, 2.5, 6.0], dtype=torch.float32)
++    base_cats = torch.tensor([3, 3, 3, 4], dtype=torch.long)
++
++    def make_f5_case(n_zeros: int) -> Batch:
++        b = _synthetic_batch(view, batch_size=2, n_cand=12, n_hist=8, seed=31)
++        b.candidate_mask = torch.zeros(2, 12, dtype=torch.bool)
++        b.candidate_mask[0, : 4 + n_zeros] = True
++        b.candidate_mask[1, :5] = True
++        b.candidate_category[0, :4] = base_cats
++        b.candidate_category[0, 4 : 4 + n_zeros] = 3
++        b.candidate_numeric[0, :4, 4] = base_pos_f5
++        b.candidate_numeric[0, 4 : 4 + n_zeros, 4] = 0.0
++        b.candidate_numeric[1, :5, 4] = 0.0  # all-zero feed edge case
++        return b
++
++    d0 = dense_features(make_f5_case(0), view, dedup_hist=True, within_cat=True, mask_f5_zero_norm=True)
++    d6 = dense_features(make_f5_case(6), view, dedup_hist=True, within_cat=True, mask_f5_zero_norm=True)
++    assert d0.shape[-1] == d6.shape[-1] == 111
++    assert torch.isfinite(d0).all() and torch.isfinite(d6).all()
++    # f5_z (col 13), f5_rk (col 14), within_cat_f5 (col 107 = 104 + 3) MUST be invariant to f5==0 rows!
++    assert (d6[0, :4, 13] - d0[0, :4, 13]).abs().max().item() < 1e-6
++    assert (d6[0, :4, 14] - d0[0, :4, 14]).abs().max().item() < 1e-6
++    assert (d6[0, :4, 107] - d0[0, :4, 107]).abs().max().item() < 1e-6
++    assert torch.all(d6[0, :4, -1] == 0.0)
++    assert torch.all(d6[0, 4:10, -1] == 1.0)
++    assert torch.all(d6[0, 4:10, 13] == 0.0) and torch.all(d6[0, 4:10, 14] == 0.0)
++    assert torch.all(d6[1, :5, -1] == 1.0) and torch.all(d6[1, :, 13] == 0.0)
++
++    # --- Part B: Gram-Schmidt cos_u_resid and cos_u_h16 ---
++    b_gs = _synthetic_batch(view, batch_size=3, n_cand=4, n_hist=20, seed=41)
++    e0 = F.one_hot(torch.tensor(0), 128).float()
++    e1 = F.one_hot(torch.tensor(1), 128).float()
++    e2 = F.one_hot(torch.tensor(2), 128).float()
++
++    # Feed 0: newest 16 history events = e0, older 4 events = e2 (ignored by mu_hist16!);
++    # user = cos(60 deg)*e0 + sin(60 deg)*e1 -> mu_h16 = e0, cos_u_h16 = 0.5, u_resid_unit = e1!
++    b_gs.history_mask[0].fill_(True)
++    b_gs.history_has_embedding[0].fill_(True)
++    b_gs.history_unit[0, :16] = e0
++    b_gs.history_unit[0, 16:] = e2
++    b_gs.user_unit[0] = 0.5 * e0 + math.sqrt(0.75) * e1
++    b_gs.candidate_mask[0].fill_(True)
++    b_gs.candidate_no_embedding[0] = torch.tensor([False, False, False, True])
++    b_gs.candidate_unit[0, 0] = e0  # parallel to mu_hist16 -> cos_u_resid == 0!
++    b_gs.candidate_unit[0, 1] = e1  # parallel to u_resid -> cos_u_resid == +1!
++    b_gs.candidate_unit[0, 2] = -e1  # anti-parallel to u_resid -> cos_u_resid == -1!
++    b_gs.candidate_unit[0, 3] = e1  # no_embedding -> cos_u_resid == 0!
++
++    # Feed 1: collinear u == mu_hist16 == e0 -> cos_u_h16 == 1.0, cos_u_resid == 0.0 (0 NaN!).
++    b_gs.history_mask[1].fill_(True)
++    b_gs.history_has_embedding[1].fill_(True)
++    b_gs.history_unit[1] = e0
++    b_gs.user_unit[1] = e0
++    b_gs.candidate_mask[1].fill_(True)
++    b_gs.candidate_no_embedding[1].fill_(False)
++    b_gs.candidate_unit[1] = e1
++
++    # Feed 2: empty history -> cos_u_h16 == 0.0, cos_u_resid == cos(cand, u).
++    b_gs.history_mask[2].fill_(False)
++    b_gs.history_has_embedding[2].fill_(False)
++    b_gs.user_unit[2] = e1
++    b_gs.candidate_mask[2].fill_(True)
++    b_gs.candidate_no_embedding[2].fill_(False)
++    b_gs.candidate_unit[2, 0] = e1
++    b_gs.candidate_unit[2, 1] = e0
++
++    dg = dense_features(
++        b_gs, view, dedup_hist=True, within_cat=True, mask_f5_zero_norm=True, add_orth_resid_features=True
++    )
++    assert dg.shape[-1] == 113  # 104 + 6 within_cat + 1 is_f5_zero + 2 orth_resid
++    assert torch.isfinite(dg).all()
++    cos_resid = dg[..., -2]
++    cos_uh16 = dg[..., -1]
++    assert math.isclose(cos_uh16[0, 0].item(), 0.5, abs_tol=1e-5)
++    assert math.isclose(cos_resid[0, 0].item(), 0.0, abs_tol=1e-5)
++    assert math.isclose(cos_resid[0, 1].item(), 1.0, abs_tol=1e-5)
++    assert math.isclose(cos_resid[0, 2].item(), -1.0, abs_tol=1e-5)
++    assert math.isclose(cos_resid[0, 3].item(), 0.0, abs_tol=1e-5)
++    assert math.isclose(cos_uh16[1, 0].item(), 1.0, abs_tol=1e-5)
++    assert torch.all(cos_resid[1] == 0.0)
++    assert torch.all(cos_uh16[2] == 0.0)
++    assert math.isclose(cos_resid[2, 0].item(), 1.0, abs_tol=1e-5)
++    assert math.isclose(cos_resid[2, 1].item(), 0.0, abs_tol=1e-5)
++
++
++def test_denomfix512_training_loss_and_cooldown_schedule():
++    pos_scores = torch.tensor([[2.0, 0.5, -1.0, 0.0], [0.1, 1.2, -0.3, 0.4]])
++    positions = torch.tensor([[0, 1, 2, 3], [1, 0, 2, 3]])
++    mask = torch.ones(2, 4, dtype=torch.bool)
++    feed_weight = torch.tensor([0.8, 0.4])
++
++    l_old = production_order_loss(pos_scores, positions, mask, feed_weight, temperature=10.0, weight=0.5)
++    l_fix = production_order_loss(
++        pos_scores, positions, mask, feed_weight, temperature=10.0, weight=0.5, max_feeds=512, norm_by_max_feeds=True
++    )
++    expected_ratio = feed_weight.sum().item() / 512.0
++    assert math.isclose(l_fix.item() / l_old.item(), expected_ratio, rel_tol=1e-5)
++
++    # Full Bet #3 training_loss step (0% KD, OvN + SoftClone 0.25 + denomfix512 + World Loss 0.25) + AdamW + Muon!
++    cfg = _bet3_config(d_model=64, n_heads=4, n_blocks=1)
++    model = Ranker(cfg).train()
++    recipe = TrainingRecipe(
++        name="bet3_test",
++        model_recipe="full_dualstream",
++        model=cfg,
++        teacher=None,
++        teacher_weight=0.0,
++        position_weight=0.5,
++        position_weight_end=0.1,
++        position_temperature=10.0,
++        epochs=1.0,
++        learning_rate=2e-3,
++        weight_decay=0.02,
++        warmup_steps=10,
++        cooldown_fraction=0.2,
++        exploration_probability=0.02,
++        max_candidates=1024,
++        max_feeds=512,
++        holdout_feeds=0,
++        select_from_step=0,
++        eval_every=100,
++        loss_type="ovn",
++        softclone_alpha=0.25,
++        aux_norm_by_max_feeds=True,
++        multievent_aux_weight=0.25,
++    )
++    assert recipe.settings()["aux_norm_by_max_feeds"] is True
++    assert math.isclose(recipe.settings()["multievent_aux_weight"], 0.25)
++    # Cooldown schedule check: constant 0.25 before cooldown, linear to 0.0 at end.
++    assert math.isclose(me_aux_loss_weight(recipe, 0.5), 0.25, abs_tol=1e-6)
++    mid_pos_w = 0.1 + (0.5 - 0.1) * (1.0 - math.sqrt(0.5))
++    assert math.isclose(me_aux_loss_weight(recipe, mid_pos_w), 0.125, abs_tol=1e-5)
++    assert math.isclose(me_aux_loss_weight(recipe, 0.1), 0.0, abs_tol=1e-6)
++
++    batch = _synthetic_batch(cfg.view, batch_size=4, n_cand=8, n_hist=36, seed=55)
++    exploration = torch.tensor([0.1, 0.2, 0.5, 0.8])
++    optimizers = build_optimizers(model, recipe.learning_rate, recipe.weight_decay)
++    loss = training_loss(model, batch, recipe, teacher=None, exploration=exploration, position_loss_weight=0.5)
++    assert torch.isfinite(loss) and loss.item() > 0.0
++    for opt in optimizers:
++        opt.zero_grad(set_to_none=True)
++    loss.backward()
++    # Both DeltaNet and MultiEventAuxHead must receive finite non-zero gradients!
++    assert model.es_deltanet is not None and model.me_aux_head is not None
++    assert model.es_deltanet.k_proj.weight.grad is not None
++    assert model.es_deltanet.es_beta_bias.weight.grad is not None
++    assert model.me_aux_head.emb_proj.weight.grad is not None
++    assert model.es_deltanet.k_proj.weight.grad.abs().max().item() > 0.0
++    assert model.me_aux_head.emb_proj.weight.grad.abs().max().item() > 0.0
++    for opt in optimizers:
++        opt.step()
++
++    # End-of-cooldown step (eff_aux_w == 0.0) and all-empty-history batch MUST both work cleanly with AdamW+Muon.
++    loss_end = training_loss(model, batch, recipe, teacher=None, exploration=exploration, position_loss_weight=0.1)
++    assert torch.isfinite(loss_end)
++    for opt in optimizers:
++        opt.zero_grad(set_to_none=True)
++    loss_end.backward()
++    for opt in optimizers:
++        opt.step()
++
++    batch_empty = _synthetic_batch(cfg.view, batch_size=4, n_cand=8, n_hist=16, seed=57)
++    batch_empty.history_mask.fill_(False)
++    batch_empty.history_has_embedding.fill_(False)
++    batch_empty.history_length.zero_()
++    loss_empty = training_loss(model, batch_empty, recipe, teacher=None, exploration=exploration, position_loss_weight=0.5)
++    assert torch.isfinite(loss_empty)
++    for opt in optimizers:
++        opt.zero_grad(set_to_none=True)
++    loss_empty.backward()
++    for opt in optimizers:
++        opt.step()
++
++
++def test_default_flags_bit_exact_backward_compat():
++    full_cfg = load_recipe("full")
++    assert full_cfg.use_es_deltanet is False
++    assert full_cfg.retrieval_mode == "event"
++    assert full_cfg.mask_f5_zero_norm is False
++    assert full_cfg.add_orth_resid_features is False
++    assert full_cfg.aux_norm_by_max_feeds is False
++    assert full_cfg.use_me_aux is False
++    for key in (
++        "use_es_deltanet",
++        "retrieval_mode",
++        "mask_f5_zero_norm",
++        "add_orth_resid_features",
++        "aux_norm_by_max_feeds",
++        "use_me_aux",
++    ):
++        assert key not in full_cfg.to_dict()["model"]
++    assert full_cfg.n_dense == 104
++
++    torch.manual_seed(123)
++    m1 = Ranker(full_cfg).eval()
++    assert sum(p.numel() for p in m1.parameters()) == 2_118_848
++    assert m1.es_deltanet is None and m1.me_aux_head is None and len(m1.history_encoder) == 1
++
++    torch.manual_seed(123)
++    m2 = Ranker(RankerConfig.from_dict(full_cfg.to_dict())).eval()
++    for (k1, v1), (k2, v2) in zip(m1.state_dict().items(), m2.state_dict().items(), strict=True):
++        assert k1 == k2 and torch.equal(v1, v2)
++
++    batch = _synthetic_batch(full_cfg.view, batch_size=2, n_cand=6, n_hist=8, seed=9)
++    with torch.no_grad():
++        assert torch.equal(m1(batch), m2(batch))
++
++    recipe = TrainingRecipe.read(RECIPE_DIR / "student_wide.toml")
++    assert recipe.aux_norm_by_max_feeds is False
++    assert recipe.multievent_aux_weight == 0.0
++    assert "aux_norm_by_max_feeds" not in recipe.settings()
++    assert "multievent_aux_weight" not in recipe.settings()
++
++
++@pytest.mark.parametrize("n_extras", [42, 53])
++def test_bet3_checkpoint_and_hvz_ft_roundtrip(tmp_path: Path, n_extras: int):
++    torch.manual_seed(77)
++    cfg = _bet3_config(d_model=64, n_heads=4, n_blocks=1)
++    assert cfg.n_dense == 113
++    assert RankerConfig.from_dict(cfg.to_dict()) == cfg
++
++    val_split = _make_fake_split(cfg.view, n_feeds=10, n_cand_per_feed=8, n_hist=24, n_extras=n_extras, seed=41)
++    mean, std = dense_statistics(
++        val_split,
++        np.arange(val_split.n_feeds),
++        cfg.view,
++        n_batches=4,
++        seed=0,
++        dedup_hist=cfg.dedup_hist_dense,
++        within_cat=cfg.within_cat_dense,
++        mask_f5_zero_norm=cfg.mask_f5_zero_norm,
++        add_orth_resid_features=cfg.add_orth_resid_features,
++    )
++    assert mean.shape == std.shape == (cfg.n_dense,)
++    assert torch.isfinite(mean).all() and torch.isfinite(std).all()
++
++    base_model = Ranker(cfg).eval()
++    base_model.set_dense_scaling(mean, std)
++    assert len(base_model.history_encoder) == 0 and base_model.es_deltanet is not None
++
++    ckpt_path = tmp_path / f"bet3_base_{n_extras}.pt"
++    save_checkpoint(ckpt_path, base_model, name="bet3_test", seed=992)
++    ckpt = read_checkpoint(ckpt_path)
++    assert ckpt.config == cfg
++    reloaded = build_ranker(ckpt).eval()
++
++    batch = val_split.gather(np.arange(4))
++    with torch.no_grad():
++        s_base = base_model(batch)
++        assert torch.isfinite(s_base).all()
++        assert torch.equal(reloaded(batch), s_base)
++        # Step-0 FT model with zero-init finetune_mlp scores bit-for-bit identical to base!
++        ft_init = build_ranker(ckpt, n_finetune_extras=n_extras).eval()
++        ft_init.use_validation_domain()
++        assert ft_init.finetune_mlp is not None and ft_init.finetune_mlp[0].in_features == n_extras
++        assert torch.equal(ft_init(batch), s_base)
++
++    ft_recipe = FinetuneRecipe(
++        file_tag="test_bet3_outerft",
++        n_folds=2,
++        seeds=1,
++        learning_rate=5e-4,
++        extras_learning_rate_multiplier=10.0,
++        weight_decay=0.02,
++        gradient_clip=1.0,
++        epochs=2,
++        warmup_steps=2,
++        ema_decay=0.9,
++        ema_start_epoch=0.5,
++        max_feeds=4,
++        max_candidates=64,
++        loss_type="ovn",
++        softclone_alpha=0.25,
++    )
++    trained_fold = train_fold_model(ckpt, val_split, np.arange(6), seed=1000, recipe=ft_recipe)
++    assert trained_fold.config.n_finetune_extras == n_extras
++    fold_ckpt_path = tmp_path / f"bet3_fold_{n_extras}.pt"
++    save_checkpoint(fold_ckpt_path, trained_fold, source=ckpt_path.name, fold_seed=1000)
++    reloaded_fold = load_ranker(fold_ckpt_path, device="cpu")
++    scores = predict(reloaded_fold, val_split, np.arange(6, 10))
++    assert scores.shape == (val_split.n_candidates,)
++    assert np.isfinite(scores).all()
++
++
++# ---------------------------------------------------------------------------
++# 5. V2 P1 Fixes: me_aux per-feed / max_feeds (146/512), oldest-first prefix
++#    invariance on prepend to history[0], strict f5 > 0.0, and student full KD
++# ---------------------------------------------------------------------------
++def test_p1_fix1_me_aux_per_feed_norm_by_max_feeds_146_over_512():
++    torch.manual_seed(101)
++    view = load_recipe("full_dualstream").view
++    B, K, D = 146, 8, 32
++    batch = _synthetic_batch(view, batch_size=B, n_cand=4, n_hist=K, seed=101)
++    batch.history_mask.fill_(True)
++    batch.history_has_embedding.fill_(True)
++    # Give varying history lengths so different feeds have different transition counts (2..7).
++    batch.history_mask[:40, 3:] = False
++    batch.history_has_embedding[:40, 3:] = False
++    batch.history_length = batch.history_mask.sum(dim=1)
++
++    head = MultiEventAuxHead(d=D, tau=0.07, per_feed_samples=6, max_batch_samples=4096, window=K, important_weight=2.0)
++    causal_h = torch.randn(B, K, D)
++
++    torch.manual_seed(777)
++    loss_mean = head(causal_h, batch, max_feeds=512, norm_by_max_feeds=False)
++    torch.manual_seed(777)
++    loss_norm512 = head(causal_h, batch, max_feeds=512, norm_by_max_feeds=True)
++    assert torch.isfinite(loss_mean) and torch.isfinite(loss_norm512)
++    assert math.isclose(loss_norm512.item() / loss_mean.item(), 146.0 / 512.0, rel_tol=1e-5)
++
++    # Zero out 10 feeds (< 2 valid events) -> exactly 136 active feeds -> ratio 136 / 512.
++    batch.history_mask[:10, 1:] = False
++    batch.history_has_embedding[:10, 1:] = False
++    batch.history_length = batch.history_mask.sum(dim=1)
++    torch.manual_seed(888)
++    loss_mean_136 = head(causal_h, batch, max_feeds=512, norm_by_max_feeds=False)
++    torch.manual_seed(888)
++    loss_norm_136 = head(causal_h, batch, max_feeds=512, norm_by_max_feeds=True)
++    assert math.isclose(loss_norm_136.item() / loss_mean_136.item(), 136.0 / 512.0, rel_tol=1e-5)
++
++
++def test_p1_fix2_oldest_first_prefix_invariance_on_prepend_history0():
++    torch.manual_seed(202)
++    cfg = _bet3_config(d_model=64, n_heads=4, n_blocks=1)
++    model = Ranker(cfg).eval()
++    assert model.es_deltanet is not None and model.cross_recency is not None
++
++    K = 16
++    L = 10
++    b_short = _synthetic_batch(cfg.view, batch_size=3, n_cand=6, n_hist=K, seed=203)
++    b_short.history_mask.fill_(False)
++    b_short.history_mask[:, :L] = True
++    b_short.history_has_embedding = b_short.history_mask.clone()
++    b_short.history_unit = b_short.history_unit * b_short.history_mask[..., None].float()
++    b_short.history_length = b_short.history_mask.sum(dim=1)
++
++    # Prepend a brand-new event at history[0], shifting the existing L=10 prefix to indices 1..10!
++    b_ext = _synthetic_batch(cfg.view, batch_size=3, n_cand=6, n_hist=K, seed=999)
++    b_ext.user_unit = b_short.user_unit.clone()
++    b_ext.user_embedding = b_short.user_embedding.clone()
++    b_ext.history_mask.fill_(False)
++    b_ext.history_mask[:, : L + 1] = True
++    b_ext.history_has_embedding = b_ext.history_mask.clone()
++    b_ext.history_unit[:, 1 : L + 1] = b_short.history_unit[:, :L]
++    b_ext.history_unit[:, L + 1 :] = 0.0
++    b_ext.history_category[:, 1 : L + 1] = b_short.history_category[:, :L]
++    b_ext.history_event_type[:, 1 : L + 1] = b_short.history_event_type[:, :L]
++    b_ext.history_event_source[:, 1 : L + 1] = b_short.history_event_source[:, :L]
++    b_ext.history_length = b_ext.history_mask.sum(dim=1)
++
++    with torch.no_grad():
++        _, h_short, sum_short, _ = model._encode_deltanet_history(b_short)
++        _, h_ext, sum_ext, _ = model._encode_deltanet_history(b_ext)
++
++    # Oldest-first prefix states MUST be bit/numerically identical (< 1e-6) when a new event is prepended!
++    prefix_diff = (h_ext[:, 1 : L + 1] - h_short[:, :L]).abs().max().item()
++    assert prefix_diff < 1e-6, f"oldest-first prefix leaked future length on prepend: max diff {prefix_diff}"
++    # Summary token MUST reflect the newly prepended event at history[0]!
++    assert (sum_ext - sum_short).abs().max().item() > 1e-4
++
++    # Also verify cross-attention path receives newest-first cross_recency distinctly from causal World Loss states.
++    with torch.no_grad():
++        hc_short = model._history_for_cross(h_short, b_short)
++        hc_ext = model._history_for_cross(h_ext, b_ext)
++    assert (hc_ext[:, 1 : L + 1] - hc_short[:, :L]).abs().max().item() > 1e-3
++
++
++def test_student_full_kd_training_loss_and_strict_f5_positive():
++    torch.manual_seed(303)
++    cfg = _bet3_config(d_model=64, n_heads=4, n_blocks=1)
++    model = Ranker(cfg).train()
++
++    # Verify strict f5 > 0.0 (both 0.0 and negative sentinel -1.0 are masked, 1e-4 is kept).
++    b_f5 = _synthetic_batch(cfg.view, batch_size=1, n_cand=4, n_hist=6, seed=304)
++    b_f5.candidate_mask.fill_(True)
++    b_f5.candidate_numeric[0, :, 4] = torch.tensor([1e-4, 2.0, 0.0, -1.0])
++    df5 = dense_features(b_f5, cfg.view, dedup_hist=True, within_cat=True, mask_f5_zero_norm=True)
++    assert df5[0, 0, -1].item() == 0.0 and df5[0, 1, -1].item() == 0.0  # f5 > 0.0 active
++    assert df5[0, 2, -1].item() == 1.0 and df5[0, 3, -1].item() == 1.0  # f5 == 0 and f5 < 0 masked
++    assert df5[0, 2, 13].item() == 0.0 and df5[0, 3, 13].item() == 0.0
++
++    # Student training_loss with FULL plds8 KD (teacher_weight=0.5, no kd_within_cat_only) + denomfix512 + World Loss.
++    recipe = TrainingRecipe(
++        name="bet3_student_v2_test",
++        model_recipe="full_dualstream",
++        model=cfg,
++        teacher="mean11",
++        teacher_weight=0.5,
++        position_weight=0.5,
++        position_weight_end=0.1,
++        position_temperature=10.0,
++        epochs=1.0,
++        learning_rate=2e-3,
++        weight_decay=0.02,
++        warmup_steps=10,
++        cooldown_fraction=0.2,
++        exploration_probability=0.02,
++        max_candidates=1024,
++        max_feeds=512,
++        holdout_feeds=0,
++        select_from_step=0,
++        eval_every=100,
++        loss_type="ovn",
++        softclone_alpha=0.25,
++        aux_norm_by_max_feeds=True,
++        multievent_aux_weight=0.25,
++    )
++    batch = _synthetic_batch(cfg.view, batch_size=4, n_cand=8, n_hist=24, seed=305)
++    exploration = torch.tensor([0.1, 0.2, 0.5, 0.8])
++    teacher_a = torch.randn(32)
++    teacher_b = -teacher_a * 2.0
++
++    torch.manual_seed(12)
++    loss_a = training_loss(model, batch, recipe, teacher=teacher_a, exploration=exploration, position_loss_weight=0.5)
++    torch.manual_seed(12)
++    loss_b = training_loss(model, batch, recipe, teacher=teacher_b, exploration=exploration, position_loss_weight=0.5)
++    assert torch.isfinite(loss_a) and torch.isfinite(loss_b)
++    assert abs(loss_a.item() - loss_b.item()) > 1e-4, "full KD teacher_scores did not affect student loss!"
++
++    opts = build_optimizers(model, recipe.learning_rate, recipe.weight_decay)
++    for opt in opts:
++        opt.zero_grad(set_to_none=True)
++    loss_a.backward()
++    assert model.es_deltanet is not None and model.cross_recency is not None and model.me_aux_head is not None
++    assert model.es_deltanet.k_proj.weight.grad is not None and model.es_deltanet.k_proj.weight.grad.abs().max().item() > 0.0
++    assert model.cross_recency.weight.grad is not None and model.cross_recency.weight.grad.abs().max().item() > 0.0
++    assert model.me_aux_head.emb_proj.weight.grad is not None and model.me_aux_head.emb_proj.weight.grad.abs().max().item() > 0.0
++    for opt in opts:
++        opt.step()
++

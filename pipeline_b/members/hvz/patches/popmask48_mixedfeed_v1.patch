@@ -1,0 +1,307 @@
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 01e5d43..4096c41 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -47,6 +47,8 @@ from avito_ranker.model.inputs import InputView
+ LAG_FEATURE_DIM = 3
+ LAG_INF_DAYS = 30.0  # finite code for L = inf -> log1p(30.0)
+ 
++from avito_ranker.model.popmask import maybe_apply_popmask  # noqa: E402
++
+ 
+ def encode_lag_features(lag_days: Tensor, is_inf: Tensor | None = None,
+                         valid_cov: Tensor | None = None) -> Tensor:
+@@ -247,6 +249,7 @@ def dense_features(batch: Batch, view: InputView, *,
+     """
+     mask = batch.candidate_mask
+     weight = mask.float()
++    batch = maybe_apply_popmask(batch, view)
+     count = weight.sum(1, keepdim=True)
+     columns: list[Tensor] = []
+ 
+diff --git a/avito_ranker/model/popmask.py b/avito_ranker/model/popmask.py
+new file mode 100644
+index 0000000..26ae40b
+--- /dev/null
++++ b/avito_ranker/model/popmask.py
+@@ -0,0 +1,172 @@
++"""Mixed-feed asymmetric popularity masking and stochastic f1 dropout for training."""
++from __future__ import annotations
++
++from contextlib import contextmanager
++from dataclasses import replace
++import os
++import threading
++
++import torch
++
++from avito_ranker.features.names import POPULARITY_INPUTS
++from avito_ranker.model.batch import Batch
++from avito_ranker.model.inputs import InputView
++
++POPMASK_WARM_INPUTS = frozenset(POPULARITY_INPUTS)
++POPMASK_PRE2_PREFIX = "pre2_"
++F1_VIEW_INPUT = "ctx_nd_knn_f1"
++F1_NUMERIC_INDEX = 0
++
++POPMASK_WHOLE_FEED_PROB = 0.15
++POPMASK_ITEM_PROB_LOW = 0.20
++POPMASK_ITEM_PROB_HIGH = 0.45
++POPMASK_PRE2_DROP_PROB = 0.25
++
++ENV_POPMASK_MODE = "HVZ_POPMASK_MODE"
++ENV_F1_DROPOUT = "HVZ_F1_DROPOUT"
++VALIDATION_DOMAIN_INDEX = 2
++
++_STATE = threading.local()
++
++
++def normalize_popmask_mode(raw: object) -> str:
++    """Normalize `popmask_mode` flag; returns `""` when disabled or `"48"` when enabled."""
++    if raw is None:
++        return ""
++    val = str(raw).strip().lower()
++    if val in ("", "0", "off", "false", "none"):
++        return ""
++    if val in ("48", "mixed48", "on", "true", "1"):
++        return "48"
++    raise ValueError(f"Unsupported popmask_mode={raw!r}; expected '', 'off', or '48'")
++
++
++def normalize_f1_dropout(raw: object) -> float:
++    """Parse and validate stochastic `f1` + `ctx_nd_knn_f1` dropout rate in `[0.0, 1.0]`."""
++    if raw is None or (isinstance(raw, str) and not raw.strip()):
++        return 0.0
++    p = float(raw)
++    if not (0.0 <= p <= 1.0):
++        raise ValueError(f"f1_dropout must be in [0.0, 1.0], got {raw!r}")
++    return p
++
++
++def resolve_popmask_settings(popmask_mode: object = None, f1_dropout: object = None) -> tuple[str, float]:
++    """Resolve effective `(popmask_mode, f1_dropout)` from explicit config then environment."""
++    mode = normalize_popmask_mode(popmask_mode)
++    if not mode:
++        mode = normalize_popmask_mode(os.environ.get(ENV_POPMASK_MODE))
++    drop = normalize_f1_dropout(f1_dropout)
++    if drop == 0.0:
++        env_drop = os.environ.get(ENV_F1_DROPOUT, "")
++        if env_drop.strip():
++            drop = normalize_f1_dropout(env_drop)
++    return mode, drop
++
++
++def get_recipe_popmask(recipe: object) -> tuple[str, float]:
++    """Return effective `(popmask_mode, f1_dropout)` for a `TrainingRecipe` (plus env fallback)."""
++    return resolve_popmask_settings(
++        getattr(recipe, "popmask_mode", ""),
++        getattr(recipe, "f1_dropout", 0.0),
++    )
++
++
++def _stack() -> list[tuple[str, float, torch.Generator | None]]:
++    st = getattr(_STATE, "stack", None)
++    if st is None:
++        st = []
++        _STATE.stack = st
++    return st
++
++
++@contextmanager
++def popmask_scope(popmask_mode: str = "", f1_dropout: float = 0.0, generator: torch.Generator | None = None):
++    """Activate training-time popmask / f1-dropout strictly inside the current thread call."""
++    mode = normalize_popmask_mode(popmask_mode)
++    drop = normalize_f1_dropout(f1_dropout)
++    st = _stack()
++    st.append((mode, drop, generator))
++    try:
++        yield
++    finally:
++        st.pop()
++
++
++def popmask_should_apply(model: object, batch: Batch) -> tuple[str, float] | None:
++    """Return active `(mode, f1_dropout)` only during pretrain `model.training == True`; never on val/test/FT."""
++    if not bool(getattr(model, "training", False)):
++        return None
++    config = getattr(model, "config", None)
++    if getattr(config, "n_finetune_extras", 0):
++        return None
++    if batch.finetune_extras is not None:
++        return None
++    if getattr(model, "inference_domain", 1) == VALIDATION_DOMAIN_INDEX:
++        return None
++    mode, drop = resolve_popmask_settings(
++        getattr(model, "_popmask_mode", None),
++        getattr(model, "_popmask_f1_dropout", None),
++    )
++    if not mode and drop <= 0.0:
++        return None
++    return mode, drop
++
++
++def apply_popmask(
++    batch: Batch,
++    view: InputView,
++    *,
++    popmask_mode: str = "",
++    f1_dropout: float = 0.0,
++    generator: torch.Generator | None = None,
++) -> Batch:
++    """Return a shallow-copied Batch with zeroed warm/pre2/f1 features before dense statistics.
++
++    Never mutates caller tensors (`batch.inputs`, `batch.candidate_numeric`) or targets.
++    """
++    mode = normalize_popmask_mode(popmask_mode)
++    drop = normalize_f1_dropout(f1_dropout)
++    if not mode and drop <= 0.0:
++        return batch
++
++    mask = batch.candidate_mask
++    bsz, n_cand = mask.shape
++    device = mask.device
++    inputs = batch.inputs.clone()
++    numeric = batch.candidate_numeric.clone() if drop > 0.0 else batch.candidate_numeric
++
++    if mode == "48":
++        whole_feed = torch.rand((bsz,), device=device, generator=generator) < POPMASK_WHOLE_FEED_PROB
++        p_item = POPMASK_ITEM_PROB_LOW + (POPMASK_ITEM_PROB_HIGH - POPMASK_ITEM_PROB_LOW) * torch.rand(
++            (bsz, 1), device=device, generator=generator
++        )
++        cand_drop = (whole_feed[:, None] | (torch.rand((bsz, n_cand), device=device, generator=generator) < p_item)) & mask
++        pre2_drop = cand_drop & (torch.rand((bsz, n_cand), device=device, generator=generator) < POPMASK_PRE2_DROP_PROB)
++        if inputs.shape[-1] > 0:
++            for col_idx, col in enumerate(view.columns):
++                if col.file in POPMASK_WARM_INPUTS:
++                    inputs[..., col_idx].masked_fill_(cand_drop, 0.0)
++                elif col.file.startswith(POPMASK_PRE2_PREFIX):
++                    inputs[..., col_idx].masked_fill_(pre2_drop, 0.0)
++
++    if drop > 0.0:
++        feed_f1_drop = (torch.rand((bsz,), device=device, generator=generator) < drop)[:, None] & mask
++        numeric[..., F1_NUMERIC_INDEX].masked_fill_(feed_f1_drop, 0.0)
++        if inputs.shape[-1] > 0:
++            for col_idx, col in enumerate(view.columns):
++                if col.file == F1_VIEW_INPUT:
++                    inputs[..., col_idx].masked_fill_(feed_f1_drop, 0.0)
++
++    return replace(batch, inputs=inputs, candidate_numeric=numeric)
++
++
++def maybe_apply_popmask(batch: Batch, view: InputView) -> Batch:
++    """Apply active thread-local popmask scope inside `dense_features` before `_view_columns`."""
++    st = getattr(_STATE, "stack", None)
++    if not st:
++        return batch
++    mode, drop, generator = st[-1]
++    if not mode and drop <= 0.0:
++        return batch
++    return apply_popmask(batch, view, popmask_mode=mode, f1_dropout=drop, generator=generator)
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index f5e33e1..7a1d286 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -58,11 +58,32 @@ from avito_ranker.model.dense import LagCondFiLM, dense_features
+ PRODUCTION_ORDER, RANDOM_ORDER, VALIDATION_DAYS = 0, 1, 2  # rows of the domain embedding
+ 
+ 
++import functools as _pm_functools
++from avito_ranker.model.popmask import popmask_scope, popmask_should_apply
++
++
++def _with_popmask_dense(cls):
++    orig_dense = cls.dense_features
++
++    @_pm_functools.wraps(orig_dense)
++    def dense_features(self, batch: Batch) -> Tensor:
++        cfg = popmask_should_apply(self, batch)
++        if cfg is not None:
++            mode, drop = cfg
++            with popmask_scope(mode, drop):
++                return orig_dense(self, batch)
++        return orig_dense(self, batch)
++
++    cls.dense_features = dense_features
++    return cls
++
++
+ def _score_head(d: int) -> nn.Sequential:
+     """An MLP from a token to one score."""
+     return nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+ 
+ 
++@_with_popmask_dense
+ class Ranker(nn.Module):
+     """Feed ranker built from a :class:`~avito_ranker.model.config.RankerConfig`.
+ 
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index f65a3be..04195ce 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -582,3 +582,66 @@ def train_member(recipe: TrainingRecipe, seed: int, name: str, out_dir: Path | N
+         save_scores(files.predictions["test"], predict(model, test))
+         log(f"saved {files.checkpoint.name} and the val and test predictions")
+     return files
++
++
++def _install_popmask_recipe_hook() -> None:
++    import dataclasses as _pm_dc
++    import os as _pm_os
++    from avito_ranker.model.popmask import (
++        get_recipe_popmask,
++        normalize_f1_dropout,
++        normalize_popmask_mode,
++    )
++
++    base_cls = TrainingRecipe
++    orig_read = base_cls.read.__func__
++    orig_settings = base_cls.settings
++    orig_prepare = _prepare_run
++
++    @_pm_dc.dataclass(frozen=True)
++    class _PopmaskTrainingRecipe(base_cls):
++        popmask_mode: str = ''
++        f1_dropout: float = 0.0
++
++        @classmethod
++        def read(cls, file: str | Path):
++            p = Path(file)
++            with p.open('rb') as handle:
++                tbl = tomllib.load(handle)
++            tgt = tbl.get('targets') or {}
++            base = orig_read(base_cls, file)
++            mode = normalize_popmask_mode(tgt.get('popmask_mode', '')) or normalize_popmask_mode(_pm_os.environ.get('HVZ_POPMASK_MODE'))
++            f1_drop = normalize_f1_dropout(tgt.get('f1_dropout', 0.0))
++            if f1_drop == 0.0 and _pm_os.environ.get('HVZ_F1_DROPOUT', '').strip():
++                f1_drop = normalize_f1_dropout(_pm_os.environ.get('HVZ_F1_DROPOUT'))
++            vals = {f.name: getattr(base, f.name) for f in _pm_dc.fields(base)}
++            return cls(**vals, popmask_mode=mode, f1_dropout=f1_drop)
++
++        def settings(self) -> dict:
++            out = orig_settings(self)
++            mode, f1_drop = get_recipe_popmask(self)
++            if mode:
++                out['popmask_mode'] = mode
++            else:
++                out.pop('popmask_mode', None)
++            if f1_drop > 0.0:
++                out['f1_dropout'] = f1_drop
++            else:
++                out.pop('f1_dropout', None)
++            return out
++
++    def _prepare_with_popmask(recipe, seed: int, device: torch.device, log: RunLog):
++        run = orig_prepare(recipe, seed, device, log)
++        mode, f1_drop = get_recipe_popmask(recipe)
++        run.model._popmask_mode = mode
++        run.model._popmask_f1_dropout = f1_drop
++        return run
++
++    _PopmaskTrainingRecipe.__name__ = base_cls.__name__
++    _PopmaskTrainingRecipe.__qualname__ = base_cls.__qualname__
++    _PopmaskTrainingRecipe.__module__ = base_cls.__module__
++    globals()['TrainingRecipe'] = _PopmaskTrainingRecipe
++    globals()['_prepare_run'] = _prepare_with_popmask
++
++
++_install_popmask_recipe_hook()

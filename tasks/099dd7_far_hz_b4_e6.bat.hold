@@ -1,0 +1,8 @@
+@echo off
+REM 02.12 far hz variant (--d 192 --hz-blocks 4); vs far_hz_e6 0.39620
+if not exist runs\far_hz_b4_e6\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\far_hz_b4_e6 --aux-pos 1.0 --aux-tau 3 --epochs 6 --eval-every 6000 --seed 21 --ema 0.999 --istat --covis --day-max 8 --ist-eval-window 2 --hist-norm --item-mlp --fp32-sim --opt muon --sched wsd --wd 0.02 --warmup 500 --lr 1e-3 --arch hz --heads 4 --xcols --pair-cv --d 192 --hz-blocks 4 >> runs_far_hz_b4_e6.log 2>&1
+)
+if exist runs\far_hz_b4_e6\submission.parquet if not exist runs\far_hz_b4_e6\val2_pred.parquet %PY% eval_val2.py runs\far_hz_b4_e6 >> runs_far_hz_b4_e6.log 2>&1
+if exist runs\far_hz_b4_e6\submission.parquet if not exist runs\far_hz_b4_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hz_b4_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_far_hz_b4_e6.log 2>&1
+if exist runs\far_hz_b4_e6\val2_pred_v3.parquet echo done > tasks\099dd_far_hz_b4_e6.done

@@ -1,0 +1,654 @@
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 2235a4c..14cb1e2 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -14,7 +14,7 @@ from avito_ranker.data.flatten import (
+ from avito_ranker.model.inputs import InputView
+ from avito_ranker.paths import recipe_dir
+ 
+-WITHIN_CAT_NUMERIC_INDICES = (1, 3, 4)
++WITHIN_CAT_NUMERIC_INDICES = (0, 1, 3, 4)
+ WITHIN_CAT_POP_FILES = ("seq_cv_pop", "it_hist_all_luo", "xp_imp_c50")
+ 
+ 
+@@ -59,10 +59,15 @@ class RankerConfig:
+     fp32_score_arith: bool = False
+     dedup_hist_dense: bool = False
+     within_cat_dense: bool = False
++    softclone_alpha: float = 1.0
++
++    def __post_init__(self) -> None:
++        if not (0.0 < self.softclone_alpha <= 1.0):
++            raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
+ 
+     @property
+     def n_dense(self) -> int:
+-        """Width of the dense block: 104 for the default full view, 93 for popularity-light."""
++        """Width of the dense block: 104 baseline (110 with within_cat_dense), 93 for popularity-light."""
+         extra = n_within_cat_columns(self.view) if self.within_cat_dense else 0
+         return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra
+ 
+@@ -105,6 +110,8 @@ class RankerConfig:
+             model["dedup_hist_dense"] = True
+         if self.within_cat_dense:
+             model["within_cat_dense"] = True
++        if self.softclone_alpha != 1.0:
++            model["softclone_alpha"] = float(self.softclone_alpha)
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 8401ec1..01e5d43 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -221,7 +221,7 @@ def _within_cat_zscore(x: Tensor, same_cat: Tensor, cat_count: Tensor, valid_mul
+ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+     """Within-category z-scores from existing in-batch tensors (zero extra parquet I/O).
+ 
+-    Uses numeric features ``f2, f4, f5`` and whichever popularity inputs exist
++    Uses numeric features ``f1, f2, f4, f5`` and whichever popularity inputs exist
+     in ``view`` (raw competition parquets/batches contain no ``price`` column).
+     """
+     mask = batch.candidate_mask
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index 6603598..e695e89 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -576,6 +576,11 @@ def clean_fm_loss(
+     temperature: float = 1.0,
+     allow_no_click_kl: Tensor | None = None,
+     loss_type: str = "listwise",
++    *,
++    softclone_alpha: float = 1.0,
++    candidate_unit: Tensor | None = None,
++    candidate_category: Tensor | None = None,
++    candidate_no_embedding: Tensor | None = None,
+ ) -> Tensor:
+     """Clean Function Matching loss on a sub-sampled slate.
+ 
+@@ -598,7 +603,15 @@ def clean_fm_loss(
+     n_clicks = clicks_masked.sum(dim=1)
+     has_clicks = n_clicks > 0
+     if loss_type == "ovn":
+-        per_feed_click_ce, _ = _per_feed_ovn_loss(student_scores, clicks, mask)
++        per_feed_click_ce, _ = _per_feed_ovn_loss(
++            student_scores,
++            clicks,
++            mask,
++            softclone_alpha=softclone_alpha,
++            candidate_unit=candidate_unit,
++            candidate_category=candidate_category,
++            candidate_no_embedding=candidate_no_embedding,
++        )
+     else:
+         click_dist = clicks_masked / n_clicks.clamp_min(1.0)[:, None]
+         per_feed_click_ce = -(click_dist * log_p_s).sum(dim=1)
+@@ -626,6 +639,7 @@ def clean_fm_step_loss(
+     position_temperature: float = 10.0,
+     generator: torch.Generator | None = None,
+     loss_type: str = "listwise",
++    softclone_alpha: float = 1.0,
+ ) -> tuple[Tensor, Batch, Tensor]:
+     """Run one full Clean Online Function Matching training loss step.
+ 
+@@ -667,6 +681,10 @@ def clean_fm_step_loss(
+         temperature=fm_config.temperature,
+         allow_no_click_kl=fm_applied,
+         loss_type=loss_type,
++        softclone_alpha=softclone_alpha,
++        candidate_unit=sub_batch.candidate_unit,
++        candidate_category=sub_batch.candidate_category,
++        candidate_no_embedding=sub_batch.candidate_no_embedding,
+     )
+     if with_pos and position_scores is not None:
+         if exploration is None:
+diff --git a/avito_ranker/training/finetune.py b/avito_ranker/training/finetune.py
+index 354743a..6314194 100644
+--- a/avito_ranker/training/finetune.py
++++ b/avito_ranker/training/finetune.py
+@@ -104,10 +104,15 @@ class FinetuneRecipe:
+     max_feeds: int
+     max_candidates: int
+     loss_type: str = "listwise"
++    softclone_alpha: float = 1.0
+ 
+     def __post_init__(self) -> None:
+         if self.loss_type not in LOSS_TYPES:
+             raise ValueError(f"unsupported loss_type {self.loss_type!r}, expected one of {LOSS_TYPES}")
++        if not (0.0 < self.softclone_alpha <= 1.0):
++            raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
++        if self.softclone_alpha < 1.0 and self.loss_type != "ovn":
++            raise ValueError("softclone_alpha < 1.0 requires loss_type='ovn'")
+ 
+ 
+ def default_recipe_file() -> Path:
+@@ -256,7 +261,15 @@ def train_fold_model(checkpoint: Checkpoint, val: SplitTensors, training_feeds:
+             with torch.autocast(val.device.type, dtype=torch.bfloat16):
+                 scores = model(batch, dense)
+             loss = (
+-                mean_ovn_loss(scores, batch.target, batch.candidate_mask)
++                mean_ovn_loss(
++                    scores,
++                    batch.target,
++                    batch.candidate_mask,
++                    softclone_alpha=recipe.softclone_alpha,
++                    candidate_unit=batch.candidate_unit,
++                    candidate_category=batch.candidate_category,
++                    candidate_no_embedding=batch.candidate_no_embedding,
++                )
+                 if recipe.loss_type == "ovn"
+                 else mean_listwise_loss(scores, batch.target, batch.candidate_mask)
+             )
+diff --git a/avito_ranker/training/loss.py b/avito_ranker/training/loss.py
+index 1e403fa..142a198 100644
+--- a/avito_ranker/training/loss.py
++++ b/avito_ranker/training/loss.py
+@@ -25,12 +25,17 @@ it stays so.
+ """
+ from __future__ import annotations
+ 
++import math
++
+ import torch
+ import torch.nn.functional as F
+ from torch import Tensor
+ 
++from avito_ranker.model.blocks import full_precision, tf32_matmul
++
+ PADDING_LOGIT = -1e4
+ LOSS_TYPES = ("listwise", "ovn")
++DEFAULT_SOFTCLONE_COS_THRESHOLD = 0.90
+ 
+ 
+ def distillation_target(clicks: Tensor, teacher_scores: Tensor, mask: Tensor, teacher_weight: float) -> Tensor:
+@@ -77,14 +82,51 @@ def mean_listwise_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> Tensor:
+     return (per_feed * weight).sum() / weight.sum().clamp_min(1e-6)
+ 
+ 
+-def _per_feed_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
++def _softclone_negative_mask(
++    pos_mask: Tensor,
++    neg_mask: Tensor,
++    candidate_unit: Tensor,
++    candidate_category: Tensor,
++    candidate_no_embedding: Tensor | None = None,
++    cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++) -> Tensor:
++    """True on non-clicked same-category candidates with fp32 cosine > ``cos_threshold`` to a clicked positive."""
++    has_emb = (
++        (candidate_unit.square().sum(dim=-1) > 0)
++        if candidate_no_embedding is None
++        else ~candidate_no_embedding
++    )
++    with torch.no_grad(), full_precision(candidate_unit), tf32_matmul(False):
++        cu = torch.where(has_emb[..., None], candidate_unit.float(), 0.0)
++        cos_cc = torch.bmm(cu, cu.transpose(1, 2))
++        same_cat = candidate_category[:, :, None] == candidate_category[:, None, :]
++        matched_pos = (pos_mask & has_emb)[:, None, :] & same_cat & (cos_cc > cos_threshold)
++        return neg_mask & has_emb & matched_pos.any(dim=2)
++
++
++def _per_feed_ovn_loss(
++    scores: Tensor,
++    targets: Tensor,
++    mask: Tensor,
++    *,
++    softclone_alpha: float = 1.0,
++    candidate_unit: Tensor | None = None,
++    candidate_category: Tensor | None = None,
++    candidate_no_embedding: Tensor | None = None,
++    softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++) -> tuple[Tensor, Tensor]:
+     """Per-feed Multi-Positive One-vs-Negatives (OvN) loss and active-feed mask.
+ 
+     Each positive competes only against negative candidates in its feed
+     (``softplus(logsumexp(N) - s_p)``), eliminating inter-positive competition
+     on multi-click feeds while matching softmax cross-entropy on 1-click feeds.
++    When ``softclone_alpha < 1.0``, non-clicked same-category clones of any
++    clicked positive (fp32 cosine > ``softclone_cos_threshold``) are downweighted
++    by ``softclone_alpha`` inside ``logsumexp(N)``.
+     Feeds with ``|P| = 0`` or ``|N| = 0`` receive zero loss and zero gradient.
+     """
++    if not (0.0 < softclone_alpha <= 1.0):
++        raise ValueError(f"softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
+     s = torch.where(mask, scores.float(), torch.zeros_like(scores, dtype=torch.float32))
+     t = torch.where(mask, targets.float().clamp_min(0.0), torch.zeros_like(targets, dtype=torch.float32))
+     pos_mask = mask & (t > 0)
+@@ -94,6 +136,18 @@ def _per_feed_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> tuple[T
+     active = has_pos & has_neg
+ 
+     neg_scores = torch.where(neg_mask, s, torch.full_like(s, float("-inf")))
++    if softclone_alpha < 1.0:
++        if candidate_unit is None or candidate_category is None:
++            raise ValueError("softclone_alpha < 1.0 requires candidate_unit and candidate_category")
++        is_clone = _softclone_negative_mask(
++            pos_mask,
++            neg_mask,
++            candidate_unit,
++            candidate_category,
++            candidate_no_embedding=candidate_no_embedding,
++            cos_threshold=softclone_cos_threshold,
++        )
++        neg_scores = torch.where(is_clone, neg_scores + math.log(softclone_alpha), neg_scores)
+     lse_input = torch.where(has_neg[:, None], neg_scores, torch.zeros_like(neg_scores))
+     lse_neg = torch.logsumexp(lse_input, dim=1, keepdim=True)
+ 
+@@ -104,15 +158,54 @@ def _per_feed_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> tuple[T
+     return per_feed, active
+ 
+ 
+-def ovn_listwise_loss(scores: Tensor, target: Tensor, mask: Tensor, max_feeds: int) -> Tensor:
++def ovn_listwise_loss(
++    scores: Tensor,
++    target: Tensor,
++    mask: Tensor,
++    max_feeds: int,
++    *,
++    softclone_alpha: float = 1.0,
++    candidate_unit: Tensor | None = None,
++    candidate_category: Tensor | None = None,
++    candidate_no_embedding: Tensor | None = None,
++    softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++) -> Tensor:
+     """Multi-Positive One-vs-Negatives loss normalised by ``max_feeds`` (trainer parity)."""
+-    per_feed, _ = _per_feed_ovn_loss(scores, target, mask)
++    per_feed, _ = _per_feed_ovn_loss(
++        scores,
++        target,
++        mask,
++        softclone_alpha=softclone_alpha,
++        candidate_unit=candidate_unit,
++        candidate_category=candidate_category,
++        candidate_no_embedding=candidate_no_embedding,
++        softclone_cos_threshold=softclone_cos_threshold,
++    )
+     return per_feed.sum() / max_feeds
+ 
+ 
+-def mean_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> Tensor:
++def mean_ovn_loss(
++    scores: Tensor,
++    targets: Tensor,
++    mask: Tensor,
++    *,
++    softclone_alpha: float = 1.0,
++    candidate_unit: Tensor | None = None,
++    candidate_category: Tensor | None = None,
++    candidate_no_embedding: Tensor | None = None,
++    softclone_cos_threshold: float = DEFAULT_SOFTCLONE_COS_THRESHOLD,
++) -> Tensor:
+     """Multi-Positive One-vs-Negatives loss averaged over active feeds (fine-tune parity)."""
+-    per_feed, active = _per_feed_ovn_loss(scores, targets, mask)
++    per_feed, active = _per_feed_ovn_loss(
++        scores,
++        targets,
++        mask,
++        softclone_alpha=softclone_alpha,
++        candidate_unit=candidate_unit,
++        candidate_category=candidate_category,
++        candidate_no_embedding=candidate_no_embedding,
++        softclone_cos_threshold=softclone_cos_threshold,
++    )
+     return per_feed.sum() / active.float().sum().clamp_min(1e-6)
+ 
+ 
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index 67f2f75..f65a3be 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -148,6 +148,7 @@ class TrainingRecipe:
+     fm_unlabeled_kl_weight: float = 1.0
+     fm_teacher_checkpoints: tuple[str, ...] = ()
+     loss_type: str = "listwise"
++    softclone_alpha: float = 1.0
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -163,6 +164,11 @@ class TrainingRecipe:
+         loss_type = str(targets.get("loss_type", "ovn" if targets.get("multi_positive_ovn", False) else "listwise"))
+         if loss_type not in LOSS_TYPES:
+             raise ValueError(f"{file}: unsupported targets.loss_type {loss_type!r}, expected one of {LOSS_TYPES}")
++        softclone_alpha = float(targets.get("softclone_alpha", model.softclone_alpha))
++        if not (0.0 < softclone_alpha <= 1.0):
++            raise ValueError(f"{file}: softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
++        if softclone_alpha < 1.0 and loss_type != "ovn":
++            raise ValueError(f"{file}: softclone_alpha < 1.0 requires loss_type='ovn'")
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -191,6 +197,7 @@ class TrainingRecipe:
+             fm_unlabeled_kl_weight=float(fm.get("unlabeled_kl_weight", 1.0)),
+             fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
+             loss_type=loss_type,
++            softclone_alpha=softclone_alpha,
+         )
+         if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+@@ -209,6 +216,8 @@ class TrainingRecipe:
+             }
+         if self.loss_type == "listwise":
+             skip.add("loss_type")
++        if self.softclone_alpha == 1.0:
++            skip.add("softclone_alpha")
+         values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+@@ -310,6 +319,7 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             position_temperature=recipe.position_temperature,
+             generator=fm_generator,
+             loss_type=recipe.loss_type,
++            softclone_alpha=recipe.softclone_alpha,
+         )
+         return loss
+     dense = model.dense_features(batch)
+@@ -320,7 +330,16 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+     if recipe.loss_type not in LOSS_TYPES:
+         raise ValueError(f"unsupported loss_type {recipe.loss_type!r}, expected one of {LOSS_TYPES}")
+     if recipe.loss_type == "ovn":
+-        loss = ovn_listwise_loss(scores, target, mask, recipe.max_feeds)
++        loss = ovn_listwise_loss(
++            scores,
++            target,
++            mask,
++            recipe.max_feeds,
++            softclone_alpha=recipe.softclone_alpha,
++            candidate_unit=batch.candidate_unit,
++            candidate_category=batch.candidate_category,
++            candidate_no_embedding=batch.candidate_no_embedding,
++        )
+         if teacher is not None:
+             soft_teacher = distillation_target(target, teacher[batch.candidate_row], mask, 1.0)
+             loss = (1.0 - recipe.teacher_weight) * loss + recipe.teacher_weight * listwise_loss(
+diff --git a/configs/recipes/finetune.toml b/configs/recipes/finetune.toml
+index 0263322..9af198f 100644
+--- a/configs/recipes/finetune.toml
++++ b/configs/recipes/finetune.toml
+@@ -23,3 +23,4 @@ ema_start_epoch = 0.5            # the average starts half-way through the first
+ max_feeds = 128
+ max_candidates = 8192
+ loss_type = "ovn"
++softclone_alpha = 0.25
+diff --git a/configs/recipes/student_full_dualstream.toml b/configs/recipes/student_full_dualstream.toml
+index 511946d..6c45292 100644
+--- a/configs/recipes/student_full_dualstream.toml
++++ b/configs/recipes/student_full_dualstream.toml
+@@ -6,6 +6,7 @@ model = "full_dualstream"                     # configs/recipes/model_full.toml:
+ 
+ [targets]
+ loss_type = "ovn"
++softclone_alpha = 0.25
+ teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
+ teacher_weight = 0.5               # main target = 0.5 * clicks / n_clicks + 0.5 * softmax(teacher scores)
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+diff --git a/configs/recipes/teacher_hard_label_ds_peerslate.toml b/configs/recipes/teacher_hard_label_ds_peerslate.toml
+index 8983f36..9d4aa74 100644
+--- a/configs/recipes/teacher_hard_label_ds_peerslate.toml
++++ b/configs/recipes/teacher_hard_label_ds_peerslate.toml
+@@ -9,6 +9,7 @@ width = 128                        # ... at width 128 (1,008,512 parameters)
+ 
+ [targets]
+ loss_type = "ovn"
++softclone_alpha = 0.25
+ teacher_weight = 0.0               # no teacher: the main target is the clicks
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+ position_weight_end = 0.1          # ... then annealed with the learning rate down to this
+diff --git a/configs/recipes/teacher_hard_label_dualstream.toml b/configs/recipes/teacher_hard_label_dualstream.toml
+index f849422..260c654 100644
+--- a/configs/recipes/teacher_hard_label_dualstream.toml
++++ b/configs/recipes/teacher_hard_label_dualstream.toml
+@@ -9,6 +9,7 @@ width = 128                        # ... at width 128 (1,008,512 parameters)
+ 
+ [targets]
+ loss_type = "ovn"
++softclone_alpha = 0.25
+ teacher_weight = 0.0               # no teacher: the main target is the clicks
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+ position_weight_end = 0.1          # ... then annealed with the learning rate down to this
+diff --git a/configs/recipes/teacher_hard_label_dualstream_v2_softclone.toml b/configs/recipes/teacher_hard_label_dualstream_v2_softclone.toml
+new file mode 100644
+index 0000000..916564d
+--- /dev/null
++++ b/configs/recipes/teacher_hard_label_dualstream_v2_softclone.toml
+@@ -0,0 +1,32 @@
++# DualStream v2 hard-label recipe: OvN + SoftClone(alpha=0.25) + fp32_score_arith + dedup_hist + within_cat (with f1).
++
++model = "full_dualstream"
++width = 128
++
++[targets]
++loss_type = "ovn"
++softclone_alpha = 0.25
++teacher_weight = 0.0
++position_weight = 0.5
++position_weight_end = 0.1
++position_temperature = 10.0
++
++[schedule]
++epochs = 10
++learning_rate = 2e-3
++weight_decay = 0.02
++warmup_steps = 500
++cooldown_fraction = 0.2
++exploration_probability = 0.02
++
++[batches]
++max_candidates = 32768
++max_feeds = 512
++
++[holdout]
++feeds = 30000
++select_from_step = 12000
++eval_every = 2500
++
++[record]
++members = ["base-full-ds-v2-ovn-softclone-s991"]
+diff --git a/tests/test_w12_precision_and_ovn.py b/tests/test_w12_precision_and_ovn.py
+index 82be3d6..1f68672 100644
+--- a/tests/test_w12_precision_and_ovn.py
++++ b/tests/test_w12_precision_and_ovn.py
+@@ -309,29 +309,45 @@ def test_ovn_loss_single_click_equivalence_and_multi_positive_non_competition():
+ def test_ovn_recipe_and_training_step_plumbing(tmp_path):
+     base_toml = (RECIPE_DIR / "student_wide.toml").read_text(encoding="utf-8")
+     ovn_toml = tmp_path / "student_ovn.toml"
+-    ovn_toml.write_text(base_toml.replace("[targets]\n", '[targets]\nloss_type = "ovn"\n', 1), encoding="utf-8")
++    ovn_toml.write_text(
++        base_toml.replace("[targets]\n", '[targets]\nloss_type = "ovn"\nsoftclone_alpha = 0.25\n', 1),
++        encoding="utf-8",
++    )
+ 
+     recipe_default = TrainingRecipe.read(RECIPE_DIR / "student_wide.toml")
+     assert recipe_default.loss_type == "listwise"
++    assert recipe_default.softclone_alpha == 1.0
+     assert "loss_type" not in recipe_default.settings()
++    assert "softclone_alpha" not in recipe_default.settings()
+ 
+     recipe_ovn = TrainingRecipe.read(ovn_toml)
+     assert recipe_ovn.loss_type == "ovn"
++    assert recipe_ovn.softclone_alpha == pytest.approx(0.25)
+     assert recipe_ovn.settings()["loss_type"] == "ovn"
+-
+-    ft_default = load_finetune_recipe()
+-    assert ft_default.loss_type == "listwise"
+-    ft_toml = tmp_path / "ft_ovn.toml"
+-    ft_toml.write_text(
+-        (RECIPE_DIR / "finetune.toml").read_text(encoding="utf-8") + '\nloss_type = "ovn"\n',
+-        encoding="utf-8",
+-    )
+-    ft_ovn = load_finetune_recipe(ft_toml)
+-    assert ft_ovn.loss_type == "ovn"
++    assert recipe_ovn.settings()["softclone_alpha"] == pytest.approx(0.25)
++
++    v2_sc = TrainingRecipe.read(RECIPE_DIR / "teacher_hard_label_dualstream_v2_softclone.toml")
++    assert v2_sc.loss_type == "ovn"
++    assert v2_sc.softclone_alpha == pytest.approx(0.25)
++
++    ft_active = load_finetune_recipe()
++    assert ft_active.loss_type == "ovn"
++    assert ft_active.softclone_alpha == pytest.approx(0.25)
++    ft_plain_lines = [
++        line for line in (RECIPE_DIR / "finetune.toml").read_text(encoding="utf-8").splitlines()
++        if not line.strip().startswith(("loss_type", "softclone_alpha"))
++    ]
++    ft_listwise_toml = tmp_path / "ft_listwise.toml"
++    ft_listwise_toml.write_text("\n".join(ft_plain_lines) + "\n", encoding="utf-8")
++    ft_listwise = load_finetune_recipe(ft_listwise_toml)
++    assert ft_listwise.loss_type == "listwise"
++    assert ft_listwise.softclone_alpha == 1.0
+     with pytest.raises(ValueError, match="loss_type"):
+-        FinetuneRecipe(**{**ft_default.__dict__, "loss_type": "invalid"})
++        FinetuneRecipe(**{**ft_listwise.__dict__, "loss_type": "invalid"})
++    with pytest.raises(ValueError, match="softclone_alpha"):
++        FinetuneRecipe(**{**ft_listwise.__dict__, "loss_type": "ovn", "softclone_alpha": 0.0})
+ 
+-    # Verify training_loss & clean_fm_loss accept loss_type="ovn" cleanly with finite grads.
++    # Verify training_loss & clean_fm_loss accept loss_type="ovn" + softclone_alpha cleanly with finite grads.
+     view = load_recipe(recipe_ovn.model_recipe).view
+     cfg = RankerConfig(view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4)
+     model = Ranker(cfg)
+@@ -347,6 +363,8 @@ def test_ovn_recipe_and_training_step_plumbing(tmp_path):
+     fm_scores = torch.randn(2, 6, requires_grad=True)
+     fm_loss = clean_fm_loss(
+         fm_scores, torch.randn(2, 6), batch.target, batch.candidate_mask, max_feeds=2, loss_type="ovn",
++        softclone_alpha=0.25, candidate_unit=batch.candidate_unit, candidate_category=batch.candidate_category,
++        candidate_no_embedding=batch.candidate_no_embedding,
+     )
+     assert torch.isfinite(fm_loss)
+     fm_loss.backward()
+@@ -360,13 +378,18 @@ def test_dedup_hist_dense_and_within_cat_dense():
+     cfg_cat = RankerConfig(view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4, within_cat_dense=True)
+ 
+     assert cfg_base.n_dense == N_COMPUTED_COLUMNS + view_pop.n_dense_columns
+-    # 3 numeric (f2, f4, f5) + 2 pop inputs (seq_cv_pop, it_hist_all_luo) = 5 columns.
+-    assert n_within_cat_columns(view_pop) == 5
+-    assert cfg_cat.n_dense == cfg_base.n_dense + 5
++    # 4 numeric (f1, f2, f4, f5) + 2 pop inputs (seq_cv_pop, it_hist_all_luo) = 6 columns.
++    assert n_within_cat_columns(view_pop) == 6
++    assert cfg_cat.n_dense == cfg_base.n_dense + 6
+     assert "dedup_hist_dense" not in cfg_base.to_dict()["model"]
+     assert cfg_dedup.to_dict()["model"]["dedup_hist_dense"] is True
+     assert cfg_cat.to_dict()["model"]["within_cat_dense"] is True
+ 
++    full_ds = load_recipe("full_dualstream")
++    assert full_ds.within_cat_dense is True
++    assert full_ds.n_dense == 110
++    assert full_ds.view.n_inputs == 34
++
+     # Build history with 3 identical duplicates of item 10 and 1 occurrence of item 20.
+     batch = _synthetic_batch(batch_size=1, n_cand=4, n_hist=4, n_inputs=view_pop.n_inputs)
+     emb_a = torch.zeros(128)
+@@ -396,26 +419,103 @@ def test_dedup_hist_dense_and_within_cat_dense():
+     with pytest.raises(ValueError, match="history_item_id"):
+         dense_features(batch_no_id, view_pop, dedup_hist=True)
+ 
+-    # Check within_cat_dense exact category z-scores & singleton zeroing.
++    # Check within_cat_dense exact category z-scores for f1 (offset 0) & f2 (offset 1) + singleton zeroing.
+     batch_cat = _synthetic_batch(batch_size=1, n_cand=5, n_hist=4, n_inputs=view_pop.n_inputs)
+     batch_cat.candidate_mask = torch.tensor([[True, True, True, True, False]])
+     # Slots 0, 1, 2 share category 7; slot 3 is singleton category 9; slot 4 is padding.
+     batch_cat.candidate_category = torch.tensor([[7, 7, 7, 9, 7]])
++    batch_cat.candidate_numeric[0, :4, 0] = torch.tensor([100.0, 200.0, 300.0, 999.0])  # f1
+     batch_cat.candidate_numeric[0, :4, 1] = torch.tensor([10.0, 20.0, 30.0, 500.0])  # f2
+ 
+     d_cat = dense_features(batch_cat, view_pop, within_cat=True)
+     assert d_cat.shape[-1] == cfg_cat.n_dense
+-    f2_catz = d_cat[0, :, cfg_base.n_dense]
++    f1_catz = d_cat[0, :, cfg_base.n_dense]
++    f2_catz = d_cat[0, :, cfg_base.n_dense + 1]
+     expected_cat7 = np.array([-1.2247448, 0.0, 1.2247448], dtype=np.float32)
++    np.testing.assert_allclose(f1_catz[:3].numpy(), expected_cat7, atol=1e-4)
+     np.testing.assert_allclose(f2_catz[:3].numpy(), expected_cat7, atol=1e-4)
+-    assert f2_catz[3].item() == 0.0  # singleton category
+-    assert f2_catz[4].item() == 0.0  # padded slot
+-
+-    # Full forward + backward with Ranker constructed using within_cat_dense=True & dedup_hist_dense=True.
+-    model = Ranker(RankerConfig(
+-        view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
+-        dedup_hist_dense=True, within_cat_dense=True,
++    assert f1_catz[3].item() == 0.0 and f2_catz[3].item() == 0.0  # singleton category
++    assert f1_catz[4].item() == 0.0 and f2_catz[4].item() == 0.0  # padded slot
++
++    # Full forward + backward with Ranker using full_dualstream (110 dense columns).
++    model_full = Ranker(RankerConfig(
++        view=full_ds.view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        use_dual_stream_ret=True, fp32_score_arith=True, dedup_hist_dense=True, within_cat_dense=True,
++        softclone_alpha=0.25,
+     ))
+-    scores = model(batch_cat)
+-    assert scores.shape == (1, 5)
+-    scores.sum().backward()
++    batch_full = _synthetic_batch(batch_size=1, n_cand=5, n_hist=4, n_inputs=full_ds.view.n_inputs)
++    assert model_full.dense_features(batch_full).shape == (1, 5, 110)
++    assert RankerConfig.from_dict(model_full.config.to_dict()) == model_full.config
++    scores_full = model_full(batch_full)
++    assert scores_full.shape == (1, 5)
++    scores_full.sum().backward()
++
++
++def test_ovn_softclone_downweights_same_cat_high_cos_negatives():
++    """OvN SoftClone downweights non-clicked same-cat clones (fp32 cos > 0.90) by alpha=0.25."""
++    unit = torch.zeros(1, 5, 128, dtype=torch.float32)
++    unit[0, 0, 0] = 1.0  # clicked positive, cat=7
++    # Slot 1: negative, same cat=7, cos = 0.95 > 0.90 -> SoftClone (weight 0.25)
++    unit[0, 1, 0] = 0.95
++    unit[0, 1, 1] = (1.0 - 0.95 ** 2) ** 0.5
++    # Slot 2: negative, diff cat=8, cos = 0.98 > 0.90 -> NOT same-cat (weight 1.0)
++    unit[0, 2, 0] = 0.98
++    unit[0, 2, 2] = (1.0 - 0.98 ** 2) ** 0.5
++    # Slot 3: negative, same cat=7, cos = 0.89 <= 0.90 -> NOT high-cos clone (weight 1.0)
++    unit[0, 3, 0] = 0.89
++    unit[0, 3, 3] = (1.0 - 0.89 ** 2) ** 0.5
++    # Slot 4: negative, same cat=7, high vec cos = 0.99 BUT candidate_no_embedding=True -> NOT clone (weight 1.0)
++    unit[0, 4, 0] = 0.99
++    unit[0, 4, 4] = (1.0 - 0.99 ** 2) ** 0.5
++
++    cat = torch.tensor([[7, 7, 8, 7, 7]])
++    no_emb = torch.tensor([[False, False, False, False, True]])
++    mask = torch.ones(1, 5, dtype=torch.bool)
++    targets = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]])
++
++    # Equal negative logits = 0.0 -> SoftClone gets weight 0.25x other negatives -> lse_neg = log(0.25 + 3.0)
++    scores = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]], requires_grad=True)
++    loss_sc = mean_ovn_loss(
++        scores, targets, mask,
++        softclone_alpha=0.25, candidate_unit=unit, candidate_category=cat, candidate_no_embedding=no_emb,
++    )
++    expected = torch.nn.functional.softplus(torch.log(torch.tensor(3.25)) - 1.0)
++    assert loss_sc.item() == pytest.approx(expected.item(), rel=1e-6)
++    loss_sc.backward()
++    grads = scores.grad[0].tolist()
++    assert grads[1] == pytest.approx(0.25 * grads[2], rel=1e-6)
++    assert grads[2] == pytest.approx(grads[3], rel=1e-6)
++    assert grads[3] == pytest.approx(grads[4], rel=1e-6)
++
++    # Outer bf16 autocast must not corrupt the fp32 0.90 boundary (cos=0.9004 vs 0.8996).
++    unit_b = torch.zeros(1, 3, 128, dtype=torch.float32)
++    unit_b[0, 0, 0] = 1.0
++    unit_b[0, 1, 0] = 0.9004
++    unit_b[0, 1, 1] = (1.0 - 0.9004 ** 2) ** 0.5
++    unit_b[0, 2, 0] = 0.8996
++    unit_b[0, 2, 2] = (1.0 - 0.8996 ** 2) ** 0.5
++    sc_scores = torch.zeros(1, 3, requires_grad=True)
++    loss_fp32 = ovn_listwise_loss(
++        sc_scores, torch.tensor([[1.0, 0.0, 0.0]]), torch.ones(1, 3, dtype=torch.bool), max_feeds=1,
++        softclone_alpha=0.25, candidate_unit=unit_b, candidate_category=torch.zeros(1, 3, dtype=torch.long),
++        candidate_no_embedding=torch.zeros(1, 3, dtype=torch.bool),
++    )
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        loss_bf16_ctx = ovn_listwise_loss(
++            sc_scores, torch.tensor([[1.0, 0.0, 0.0]]), torch.ones(1, 3, dtype=torch.bool), max_feeds=1,
++            softclone_alpha=0.25, candidate_unit=unit_b, candidate_category=torch.zeros(1, 3, dtype=torch.long),
++            candidate_no_embedding=torch.zeros(1, 3, dtype=torch.bool),
++        )
++    assert loss_bf16_ctx.item() == pytest.approx(loss_fp32.item(), abs=1e-6)
++    assert loss_fp32.item() == pytest.approx(float(torch.nn.functional.softplus(torch.log(torch.tensor(1.25)))), rel=1e-6)
++
++    # alpha=1.0 equals standard OvN without requiring candidate tensors.
++    loss_plain = mean_ovn_loss(scores.detach(), targets, mask)
++    loss_a1 = mean_ovn_loss(
++        scores.detach(), targets, mask,
++        softclone_alpha=1.0, candidate_unit=unit, candidate_category=cat, candidate_no_embedding=no_emb,
++    )
++    assert loss_plain.item() == loss_a1.item()
++
++    with pytest.raises(ValueError, match="candidate_unit"):
++        mean_ovn_loss(scores.detach(), targets, mask, softclone_alpha=0.25)

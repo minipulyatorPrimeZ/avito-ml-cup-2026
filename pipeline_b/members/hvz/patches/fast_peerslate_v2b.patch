@@ -1,0 +1,991 @@
+diff --git a/avito_ranker/data/loader.py b/avito_ranker/data/loader.py
+index faf35e3..6096d79 100644
+--- a/avito_ranker/data/loader.py
++++ b/avito_ranker/data/loader.py
+@@ -85,6 +85,7 @@ class SplitTensors:
+     domain_mix: Tensor | None = None       # float32 [n_feeds, 3], see set_domain_mix
+     finetune_extras: Tensor | None = None  # float32 [n_candidates, n_extras], see attach_finetune_extras
+     history_item_id: Tensor | None = None  # int32 [n_history], item ids of history events when available
++    candidate_item_id: Tensor | None = None  # int32 [n_candidates], item ids of candidates when available
+ 
+     @property
+     def n_feeds(self) -> int:
+@@ -211,6 +212,8 @@ class SplitTensors:
+             batch.position = self.candidate_position[row].long()
+         if self.history_item_id is not None:
+             batch.history_item_id = self.history_item_id[event].long()
++        if self.candidate_item_id is not None:
++            batch.candidate_item_id = self.candidate_item_id[row].long()
+         return batch
+ 
+     def scatter(self, flat_scores: Tensor, batch: Batch, scores: Tensor) -> None:
+@@ -313,4 +316,5 @@ def load_split(split: str, view: InputView | str, device: str | torch.device = "
+         item_table=on_device(np.array(read_item_embeddings(split))),
+         inputs=_inputs_on_device(split, view, device),
+         history_item_id=on_device(flat("hist_item_id")) if has_flat(split, "hist_item_id") else None,
++        candidate_item_id=on_device(flat("cand_item_id")) if has_flat(split, "cand_item_id") else None,
+     )
+diff --git a/avito_ranker/model/batch.py b/avito_ranker/model/batch.py
+index a74c413..0e21569 100644
+--- a/avito_ranker/model/batch.py
++++ b/avito_ranker/model/batch.py
+@@ -52,6 +52,7 @@ class Batch:
+     domain_mix: Tensor | None = None       # [B, 3]  weights of the three traffic domains (train only)
+     finetune_extras: Tensor | None = None  # [B, M, n_extras] inputs of the fine-tune branch (val and test)
+     history_item_id: Tensor | None = None  # [B, K]  item ids of the history events (for UniqueFunnelRetrieval)
++    candidate_item_id: Tensor | None = None  # [B, M]  item ids of candidates (for PeerSlate tie-breaking)
+     candidate_covis: Tensor | None = None  # [B, M]  optional explicit co-visitation input per candidate
+     lag_features: Tensor | None = None     # [B, 3] or [B, M, 3]: [log1p(L), is_inf, valid_cov] (LagCond)
+ 
+diff --git a/avito_ranker/model/blocks.py b/avito_ranker/model/blocks.py
+index 8bf76d8..881ec81 100644
+--- a/avito_ranker/model/blocks.py
++++ b/avito_ranker/model/blocks.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ 
+ import contextlib
+ from collections.abc import Iterator
++from dataclasses import dataclass
+ 
+ import torch
+ import torch.nn as nn
+@@ -64,6 +65,65 @@ def _split_linear(fused: nn.Linear, start: int, stop: int) -> nn.Linear:
+     return part
+ 
+ 
++@dataclass(frozen=True)
++class _SparsePeerBias:
++    """Sparse top-K peer indices, valid mask, and per-head edge logits ``[B, M, P, H]``."""
++
++    peer_idx: Tensor
++    peer_valid: Tensor
++    edge_logits: Tensor
++
++
++def _apply_sparse_peer_bias(
++    q: Tensor,
++    k: Tensor,
++    v: Tensor,
++    out: Tensor,
++    bias: _SparsePeerBias,
++    dropout_p: float,
++    training: bool,
++) -> Tensor:
++    """Add zero-sum sparse top-K edge-biased peer attention delta without dense ``[B,H,M,M]`` masks.
++
++    Normalises over ``[self, valid_peers]`` without a zero-value sink so
++    ``delta_w.sum(dim=2) == 0`` identically: when ``v_j == c`` is constant across
++    valid candidates, ``output == c`` and ``d(output)/d(edge_logits) == 0``.
++    """
++    p_slots = bias.peer_idx.shape[-1]
++    if p_slots == 0:
++        return out
++    bsz, n_heads, n_cand, dh = q.shape
++    d_total = n_heads * dh
++    flat = (bias.peer_idx + (torch.arange(bsz, device=q.device) * n_cand)[:, None, None]).reshape(-1)
++    kt = k.transpose(1, 2).reshape(bsz * n_cand, d_total)
++    vt = v.transpose(1, 2).reshape(bsz * n_cand, d_total)
++    k_peer = torch.index_select(kt, 0, flat).view(bsz, n_cand, p_slots, n_heads, dh)
++    v_peer = torch.index_select(vt, 0, flat).view(bsz, n_cand, p_slots, n_heads, dh)
++
++    with full_precision(q):
++        q_t = q.transpose(1, 2)[:, :, None, :, :].float()
++        k_self = k.transpose(1, 2)[:, :, None, :, :].float()
++        v_self = v.transpose(1, 2)[:, :, None, :, :].float()
++        scale = dh ** -0.5
++
++        self_qk = (q_t * k_self).sum(-1) * scale
++        base_qk = (q_t * k_peer.float()).sum(-1) * scale
++        peer_mask = bias.peer_valid[..., None].expand(-1, -1, -1, n_heads)
++        if training and dropout_p > 0.0:
++            peer_mask = peer_mask & (torch.rand(peer_mask.shape, device=q.device) >= dropout_p)
++
++        neg_inf = torch.full_like(base_qk, float("-inf"))
++        base_logits = torch.cat([self_qk, torch.where(peer_mask, base_qk, neg_inf)], dim=2)
++        biased_logits = torch.cat(
++            [self_qk, torch.where(peer_mask, base_qk + bias.edge_logits.float(), neg_inf)],
++            dim=2,
++        )
++        delta_w = torch.softmax(biased_logits, dim=2) - torch.softmax(base_logits, dim=2)
++        v_all = torch.cat([v_self, v_peer.float()], dim=2)
++        delta_out = (delta_w[..., None] * v_all).sum(dim=2).transpose(1, 2)
++    return out + delta_out.to(out.dtype)
++
++
+ class GatedAttention(nn.Module):
+     """Multi-head attention whose output passes through a learned gate.
+ 
+@@ -109,16 +169,24 @@ class GatedAttention(nn.Module):
+         q = self.query(x).view(B, N, h, D // h).transpose(1, 2)
+         k = self.key(context).view(B, K, h, D // h).transpose(1, 2)
+         v = self.value(context).view(B, K, h, D // h).transpose(1, 2)
+-        if bias is not None and hasattr(self, "similarity_scale"):
++        dropout_p = self.dropout if self.training else 0.0
++        if isinstance(bias, _SparsePeerBias):
++            out = F.scaled_dot_product_attention(
++                q, k, v, attn_mask=context_mask[:, None, None, :], dropout_p=dropout_p,
++            )
++            out = _apply_sparse_peer_bias(q, k, v, out, bias, dropout_p, self.training)
++        elif bias is not None and hasattr(self, "similarity_scale"):
+             attention_mask = bias[:, None] * self.similarity_scale[None, :, None, None]
+             attention_mask = attention_mask.masked_fill(~context_mask[:, None, None, :], float("-inf")).to(q.dtype)
++            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask, dropout_p=dropout_p)
+         elif bias is not None:
+             attention_mask = bias[:, None] if bias.ndim == 3 else bias
+             attention_mask = attention_mask.masked_fill(~context_mask[:, None, None, :], float("-inf")).to(q.dtype)
++            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask, dropout_p=dropout_p)
+         else:
+-            attention_mask = context_mask[:, None, None, :]
+-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask,
+-                                             dropout_p=self.dropout if self.training else 0.0)
++            out = F.scaled_dot_product_attention(
++                q, k, v, attn_mask=context_mask[:, None, None, :], dropout_p=dropout_p,
++            )
+         out = out * torch.sigmoid(self.gate(x)).view(B, N, h, D // h).transpose(1, 2)
+         return self.output(out.transpose(1, 2).reshape(B, N, D))
+ 
+@@ -380,16 +448,17 @@ N_PEER_EDGE_FEATURES = 9  # cos_cc, same_cat, df1..df5, dcovis, 1(cos > 0.9)
+ 
+ 
+ def _hash_feature_vector(x: Tensor, offset: float) -> Tensor:
+-    """Deterministic permutation-exact fp64 summary of the last axis of ``x``."""
++    """Deterministic permutation-exact fp32 summary of the last axis of ``x``."""
+     d = x.shape[-1]
+     if d == 0:
+-        return torch.zeros(x.shape[:-1], dtype=torch.float64, device=x.device)
+-    idx = torch.arange(d, device=x.device, dtype=torch.float64) + 1.0
+-    proj = torch.sin(idx * 12.9898 + offset) * 0.7 + torch.cos(idx * 78.233 + offset) * 0.3
+-    proj = proj / (d ** 0.5)
+-    clean = torch.nan_to_num(x.double(), nan=0.0, posinf=0.0, neginf=0.0)
+-    compressed = clean / (1.0 + clean.abs())
+-    return torch.einsum("...d,d->...", compressed, proj)
++        return torch.zeros(x.shape[:-1], dtype=torch.float32, device=x.device)
++    with full_precision(x), tf32_matmul(False):
++        idx = torch.arange(d, device=x.device, dtype=torch.float32) + 1.0
++        proj = torch.sin(idx * 12.9898 + offset) * 0.7 + torch.cos(idx * 78.233 + offset) * 0.3
++        proj = proj / (d ** 0.5)
++        clean = torch.nan_to_num(x.float(), nan=0.0, posinf=0.0, neginf=0.0)
++        compressed = clean / (1.0 + clean.abs())
++        return torch.einsum("...d,d->...", compressed, proj)
+ 
+ 
+ @torch.no_grad()
+@@ -400,25 +469,32 @@ def candidate_tie_key(
+     candidate_numeric: Tensor,
+     inputs: Tensor | None = None,
+     finetune_extras: Tensor | None = None,
++    candidate_mask: Tensor | None = None,
+ ) -> Tensor:
+-    """Deterministic permutation-invariant fp64 tie-breaker ``[B, M]`` in ``[0, 1)``.
++    """Deterministic permutation-invariant fp32 tie-breaker ``[B, M]`` in ``[0, 1)``.
+ 
+-    Distinct candidates receive rank steps of at least ``1 / M``, ensuring total
+-    order invariance under candidate permutations while leaving true clones equal.
++    Masks padded slots via ``candidate_mask`` so repeated slot-0 padding rows never
++    shift rank counts among valid candidates.
+     """
+-    raw = (
+-        _hash_feature_vector(candidate_unit, 1.0)
+-        + 1.3 * _hash_feature_vector(candidate_numeric, 2.0)
+-        + 0.7 * torch.sin(candidate_category.double() * 1.6180339 + 0.5)
+-        + 0.37 * candidate_no_embedding.double()
+-    )
+-    if inputs is not None:
+-        raw = raw + 1.1 * _hash_feature_vector(inputs, 3.0)
+-    if finetune_extras is not None:
+-        raw = raw + 0.9 * _hash_feature_vector(finetune_extras, 4.0)
+-    M = candidate_unit.shape[1]
+-    below = (raw[:, None, :] < raw[:, :, None]).sum(-1).double()
+-    return below / max(M, 1)
++    with full_precision(candidate_unit):
++        raw = (
++            _hash_feature_vector(candidate_unit, 1.0)
++            + 1.3 * _hash_feature_vector(candidate_numeric, 2.0)
++            + 0.7 * torch.sin(candidate_category.float() * 1.6180339 + 0.5)
++            + 0.37 * candidate_no_embedding.float()
++        )
++        if inputs is not None:
++            raw = raw + 1.1 * _hash_feature_vector(inputs, 3.0)
++        if finetune_extras is not None:
++            raw = raw + 0.9 * _hash_feature_vector(finetune_extras, 4.0)
++        m_cand = candidate_unit.shape[1]
++        if candidate_mask is not None:
++            raw = torch.where(candidate_mask, raw, torch.zeros_like(raw))
++            below = ((raw[:, None, :] < raw[:, :, None]) & candidate_mask[:, None, :]).sum(-1).float()
++            below = torch.where(candidate_mask, below, -1.0)
++        else:
++            below = (raw[:, None, :] < raw[:, :, None]).sum(-1).float()
++        return below / max(m_cand, 1)
+ 
+ 
+ def _peer_edge_features(
+@@ -449,6 +525,141 @@ def _peer_edge_features(
+     return feats * valid_pair[..., None]
+ 
+ 
++@torch.no_grad()
++def _select_top_peers(
++    candidate_unit: Tensor,
++    candidate_mask: Tensor,
++    candidate_no_embedding: Tensor,
++    candidate_category: Tensor,
++    candidate_numeric: Tensor,
++    n_cos_slots: int = 12,
++    n_cat_slots: int = 4,
++    tie_key: Tensor | None = None,
++    candidate_item_id: Tensor | None = None,
++) -> tuple[Tensor, Tensor, Tensor]:
++    """Select up to ``n_cos_slots + n_cat_slots`` distinct real peers ``j != i``.
++
++    Uses full IEEE fp32 ``bmm`` (immune to outer bf16 autocast and TF32) and stable
++    lexicographic ordering (primary fp32 cosine / ``f1``, secondary ``cand_item_id``,
++    tertiary masked ``tie_key``) with zero additive perturbation to primary keys.
++    """
++    bsz, m_cand, _ = candidate_unit.shape
++    device = candidate_unit.device
++    if m_cand <= 1:
++        return (
++            torch.zeros(bsz, m_cand, 0, dtype=torch.long, device=device),
++            torch.zeros(bsz, m_cand, 0, dtype=torch.bool, device=device),
++            torch.zeros(bsz, m_cand, m_cand, dtype=torch.float32, device=device),
++        )
++
++    has_emb = candidate_mask & ~candidate_no_embedding
++    if tie_key is None:
++        tie_key = candidate_tie_key(
++            candidate_unit,
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            candidate_mask=candidate_mask,
++        )
++    tie_f32 = torch.where(candidate_mask, tie_key.float(), -1.0)
++    sec_order = torch.argsort(tie_f32, dim=-1, descending=False, stable=True)
++    if candidate_item_id is not None:
++        item_id_ord = candidate_item_id.long().gather(1, sec_order)
++        item_id_ord = torch.where(
++            candidate_mask.gather(1, sec_order),
++            item_id_ord,
++            torch.iinfo(torch.long).max,
++        )
++        sec_order = sec_order.gather(
++            1, torch.argsort(item_id_ord, dim=-1, descending=False, stable=True)
++        )
++    inv_sec = torch.empty_like(sec_order).scatter_(
++        1, sec_order, torch.arange(m_cand, device=device)[None, :].expand_as(sec_order)
++    )
++
++    cu_canon = candidate_unit.gather(1, sec_order[..., None].expand_as(candidate_unit))
++    mask_canon = candidate_mask.gather(1, sec_order)
++    has_emb_canon = has_emb.gather(1, sec_order)
++    cat_canon = candidate_category.gather(1, sec_order)
++    f1_raw = torch.nan_to_num(candidate_numeric[..., 0].float(), nan=0.0, posinf=0.0, neginf=0.0)
++    f1_canon = f1_raw.gather(1, sec_order)
++
++    # Canonical ordering before bmm eliminates BLAS tiling reduction differences across permutations.
++    with full_precision(candidate_unit), tf32_matmul(False):
++        cu_clean = torch.where(has_emb_canon[..., None], cu_canon.float(), 0.0)
++        cos_canon = torch.bmm(cu_clean, cu_clean.transpose(1, 2))
++
++    eye = torch.eye(m_cand, dtype=torch.bool, device=device)[None]
++    n_cos = min(n_cos_slots, m_cand - 1)
++    cos_eligible = has_emb_canon[:, :, None] & has_emb_canon[:, None, :] & ~eye
++    cos_scores = cos_canon.masked_fill(~cos_eligible, float("-inf"))
++    _, pos_cos = torch.sort(cos_scores, dim=-1, descending=True, stable=True)
++    idx_cos = pos_cos[..., :n_cos]
++    valid_cos = cos_eligible.gather(2, idx_cos) & mask_canon[:, :, None]
++
++    taken = torch.zeros(bsz, m_cand, m_cand, dtype=torch.bool, device=device).scatter(2, idx_cos, valid_cos)
++
++    n_cat = min(n_cat_slots, m_cand - 1)
++    same_cat_eligible = (
++        (cat_canon[:, :, None] == cat_canon[:, None, :])
++        & mask_canon[:, :, None]
++        & mask_canon[:, None, :]
++        & ~eye
++        & ~taken
++    )
++    f1_scores = f1_canon[:, None, :].expand(bsz, m_cand, m_cand).masked_fill(~same_cat_eligible, float("-inf"))
++    _, pos_cat = torch.sort(f1_scores, dim=-1, descending=True, stable=True)
++    idx_cat = pos_cat[..., :n_cat]
++    valid_cat = same_cat_eligible.gather(2, idx_cat) & mask_canon[:, :, None]
++
++    peer_canon = torch.cat([idx_cos, idx_cat], dim=-1)
++    valid_canon = torch.cat([valid_cos, valid_cat], dim=-1)
++    p_total = peer_canon.shape[-1]
++    peer_for_canon_row = sec_order.gather(1, peer_canon.reshape(bsz, -1)).view(bsz, m_cand, p_total)
++    peer_idx = peer_for_canon_row.gather(1, inv_sec[..., None].expand(bsz, m_cand, p_total))
++    peer_valid = valid_canon.gather(1, inv_sec[..., None].expand(bsz, m_cand, p_total))
++    peer_idx = torch.where(peer_valid, peer_idx, 0)
++
++    cos_row = cos_canon.gather(1, inv_sec[:, :, None].expand(bsz, m_cand, m_cand))
++    cos_fp32 = cos_row.gather(2, inv_sec[:, None, :].expand(bsz, m_cand, m_cand))
++    return peer_idx, peer_valid, cos_fp32
++
++
++def _gather_sparse_peer_edges(
++    candidate_no_embedding: Tensor,
++    candidate_category: Tensor,
++    candidate_numeric: Tensor,
++    covis: Tensor | None,
++    peer_idx: Tensor,
++    peer_valid: Tensor,
++    cos_mat: Tensor,
++) -> tuple[Tensor, Tensor, Tensor]:
++    """Gather sparse ``[B, M, P]`` peer attributes and build ``edge_feat`` ``[B, M, P, 9]``."""
++    bsz, m_cand, p_slots = peer_idx.shape
++    cov = torch.zeros_like(candidate_numeric[..., 0]) if covis is None else covis
++    flat = (peer_idx + (torch.arange(bsz, device=peer_idx.device) * m_cand)[:, None, None]).reshape(-1)
++    cos_peer = cos_mat.gather(2, peer_idx)
++
++    no_emb_j = candidate_no_embedding.reshape(-1)[flat].view(bsz, m_cand, p_slots)
++    cat_j = candidate_category.reshape(-1)[flat].view(bsz, m_cand, p_slots)
++    num_j = candidate_numeric.reshape(bsz * m_cand, -1)[flat].view(bsz, m_cand, p_slots, 5)
++    covis_j = cov.reshape(-1)[flat].view(bsz, m_cand, p_slots)
++
++    has_emb_pair = (~candidate_no_embedding[:, :, None]) & (~no_emb_j) & peer_valid
++    same_cat = (candidate_category[:, :, None] == cat_j) & peer_valid
++    edge_feat = _peer_edge_features(
++        cos_peer,
++        same_cat,
++        candidate_numeric[:, :, None, :],
++        num_j,
++        cov[:, :, None],
++        covis_j,
++        peer_valid,
++        has_emb_pair,
++    )
++    return flat, cos_peer, edge_feat
++
++
+ class CandidatePeerRetrieval(nn.Module):
+     """PeerSlate candidate-to-candidate retrieval over ``top-12 cos + top-4 samecat/f1``.
+ 
+@@ -500,60 +711,20 @@ class CandidatePeerRetrieval(nn.Module):
+         candidate_category: Tensor,
+         candidate_numeric: Tensor,
+         tie_key: Tensor | None = None,
++        candidate_item_id: Tensor | None = None,
+     ) -> tuple[Tensor, Tensor, Tensor]:
+-        """Select up to ``n_cos_slots + n_cat_slots`` distinct real peers ``j != i``.
+-
+-        Returns ``(peer_idx, peer_valid, cos_matrix)`` where ``peer_idx`` and
+-        ``peer_valid`` have shape ``[B, M, P]`` (``P <= 16``) and ``cos_matrix``
+-        has shape ``[B, M, M]``.
+-        """
+-        B, M, _ = candidate_unit.shape
+-        device = candidate_unit.device
+-        if M <= 1:
+-            return (
+-                torch.zeros(B, M, 0, dtype=torch.long, device=device),
+-                torch.zeros(B, M, 0, dtype=torch.bool, device=device),
+-                torch.zeros(B, M, M, dtype=torch.float32, device=device),
+-            )
+-
+-        has_emb = candidate_mask & ~candidate_no_embedding
+-        cu_clean = torch.where(has_emb[..., None], candidate_unit, 0.0)
+-        cos_fp64 = torch.bmm(cu_clean.double(), cu_clean.double().transpose(1, 2))
+-        cos_fp32 = cos_fp64.float()
+-
+-        if tie_key is None:
+-            tie_key = candidate_tie_key(
+-                candidate_unit, candidate_no_embedding, candidate_category, candidate_numeric
+-            )
+-
+-        eye = torch.eye(M, dtype=torch.bool, device=device)[None]
+-        n_cos = min(self.n_cos_slots, M - 1)
+-        cos_eligible = has_emb[:, :, None] & has_emb[:, None, :] & ~eye
+-        cos_scores = (cos_fp64 + 1e-11 * tie_key[:, None, :]).masked_fill(~cos_eligible, float("-inf"))
+-        _, idx_cos = cos_scores.topk(n_cos, dim=-1)
+-        valid_cos = cos_eligible.gather(2, idx_cos) & candidate_mask[:, :, None]
+-
+-        taken = torch.zeros(B, M, M, dtype=torch.bool, device=device).scatter(2, idx_cos, valid_cos)
+-
+-        n_cat = min(self.n_cat_slots, M - 1)
+-        same_cat_eligible = (
+-            (candidate_category[:, :, None] == candidate_category[:, None, :])
+-            & candidate_mask[:, :, None]
+-            & candidate_mask[:, None, :]
+-            & ~eye
+-            & ~taken
++        """Select up to ``n_cos_slots + n_cat_slots`` distinct real peers ``j != i``."""
++        return _select_top_peers(
++            candidate_unit,
++            candidate_mask,
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            n_cos_slots=self.n_cos_slots,
++            n_cat_slots=self.n_cat_slots,
++            tie_key=tie_key,
++            candidate_item_id=candidate_item_id,
+         )
+-        f1 = torch.nan_to_num(candidate_numeric[..., 0].double(), nan=0.0, posinf=0.0, neginf=0.0)
+-        f1_scores = (
+-            f1[:, None, :] + 1e-11 * f1.abs().clamp_min(1.0)[:, None, :] * tie_key[:, None, :]
+-        ).masked_fill(~same_cat_eligible, float("-inf"))
+-        _, idx_cat = f1_scores.topk(n_cat, dim=-1)
+-        valid_cat = same_cat_eligible.gather(2, idx_cat) & candidate_mask[:, :, None]
+-
+-        peer_idx = torch.cat([idx_cos, idx_cat], dim=-1)
+-        peer_valid = torch.cat([valid_cos, valid_cat], dim=-1)
+-        peer_idx = torch.where(peer_valid, peer_idx, 0)
+-        return peer_idx, peer_valid, cos_fp32
+ 
+     def forward(
+         self,
+@@ -565,10 +736,10 @@ class CandidatePeerRetrieval(nn.Module):
+         candidate_numeric: Tensor,
+         covis: Tensor | None = None,
+         tie_key: Tensor | None = None,
++        candidate_item_id: Tensor | None = None,
+     ) -> Tensor:
+         """Return zero-init PeerSlate residual ``[B, M, d]``."""
+         B, M, _ = token.shape
+-        device = token.device
+         peer_idx, peer_valid, cos_mat = self.select_peers(
+             candidate_unit,
+             candidate_mask,
+@@ -576,39 +747,26 @@ class CandidatePeerRetrieval(nn.Module):
+             candidate_category,
+             candidate_numeric,
+             tie_key=tie_key,
++            candidate_item_id=candidate_item_id,
+         )
+         P = peer_idx.shape[-1]
+         if P == 0:
+             return token.new_zeros(B, M, self.output.out_features)
+ 
+-        if covis is None:
+-            covis = torch.zeros_like(candidate_numeric[..., 0])
+-
+-        flat = (peer_idx + (torch.arange(B, device=device) * M)[:, None, None]).reshape(-1)
+-        cos_peer = cos_mat.gather(2, peer_idx)
++        flat, cos_peer, edge_feat = _gather_sparse_peer_edges(
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            covis,
++            peer_idx,
++            peer_valid,
++            cos_mat,
++        )
+ 
+         h_peer = self.peer_proj(token)
+-        h_peer_j = h_peer.reshape(B * M, -1)[flat].view(B, M, P, -1)
++        h_peer_j = torch.index_select(h_peer.reshape(B * M, -1), 0, flat).view(B, M, P, -1)
+         diff_ij = (h_peer[:, :, None, :] - h_peer_j) * peer_valid[..., None]
+ 
+-        no_emb_j = candidate_no_embedding.reshape(-1)[flat].view(B, M, P)
+-        cat_j = candidate_category.reshape(-1)[flat].view(B, M, P)
+-        num_j = candidate_numeric.reshape(B * M, -1)[flat].view(B, M, P, 5)
+-        covis_j = covis.reshape(-1)[flat].view(B, M, P)
+-
+-        has_emb_pair = (~candidate_no_embedding[:, :, None]) & (~no_emb_j) & peer_valid
+-        same_cat = (candidate_category[:, :, None] == cat_j) & peer_valid
+-        edge_feat = _peer_edge_features(
+-            cos_peer,
+-            same_cat,
+-            candidate_numeric[:, :, None, :],
+-            num_j,
+-            covis[:, :, None],
+-            covis_j,
+-            peer_valid,
+-            has_emb_pair,
+-        )
+-
+         with full_precision(token):
+             logit = (
+                 -(diff_ij.float() ** 2).sum(-1)
+@@ -628,7 +786,10 @@ class CandidatePeerRetrieval(nn.Module):
+ 
+ 
+ class PeerEdgeBias(nn.Module):
+-    """Zero-initialized 2D pairwise edge bias ``[n_blocks, B, n_heads, M, M]`` for ``set_blocks``."""
++    """Zero-initialized sparse top-K edge bias for ``set_blocks`` (eliminates dense ``[B,M,M,32]``)."""
++
++    N_COS_SLOTS = CandidatePeerRetrieval.N_COS_SLOTS
++    N_CAT_SLOTS = CandidatePeerRetrieval.N_CAT_SLOTS
+ 
+     def __init__(self, n_blocks: int, n_heads: int, hidden_dim: int = 32):
+         super().__init__()
+@@ -650,27 +811,36 @@ class PeerEdgeBias(nn.Module):
+         candidate_category: Tensor,
+         candidate_numeric: Tensor,
+         covis: Tensor | None = None,
+-    ) -> Tensor:
+-        """Compute per-block, per-head 2D candidate edge bias ``[n_blocks, B, n_heads, M, M]``."""
++        tie_key: Tensor | None = None,
++        candidate_item_id: Tensor | None = None,
++    ) -> tuple[_SparsePeerBias, ...] | None:
++        """Compute per-block sparse top-K peer edge biases without allocating ``[B,M,M,32]``."""
++        peer_idx, peer_valid, cos_mat = _select_top_peers(
++            candidate_unit,
++            candidate_mask,
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            n_cos_slots=self.N_COS_SLOTS,
++            n_cat_slots=self.N_CAT_SLOTS,
++            tie_key=tie_key,
++            candidate_item_id=candidate_item_id,
++        )
++        p_slots = peer_idx.shape[-1]
++        if p_slots == 0:
++            return None
++
++        _, _, edge_feat = _gather_sparse_peer_edges(
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            covis,
++            peer_idx,
++            peer_valid,
++            cos_mat,
++        )
+         B, M, _ = candidate_unit.shape
+-        if covis is None:
+-            covis = torch.zeros_like(candidate_numeric[..., 0])
+-
+-        has_emb = candidate_mask & ~candidate_no_embedding
+-        cu_clean = torch.where(has_emb[..., None], candidate_unit, 0.0)
+-        cos_cc = torch.einsum("bmd,bnd->bmn", cu_clean.float(), cu_clean.float())
+-        valid_pair = candidate_mask[:, :, None] & candidate_mask[:, None, :]
+-        has_emb_pair = has_emb[:, :, None] & has_emb[:, None, :]
+-        same_cat = (candidate_category[:, :, None] == candidate_category[:, None, :]) & valid_pair
+-        edge_feat = _peer_edge_features(
+-            cos_cc,
+-            same_cat,
+-            candidate_numeric[:, :, None, :],
+-            candidate_numeric[:, None, :, :],
+-            covis[:, :, None],
+-            covis[:, None, :],
+-            valid_pair,
+-            has_emb_pair,
++        bias = self.net(edge_feat.to(candidate_unit.dtype)).view(
++            B, M, p_slots, self.n_blocks, self.n_heads
+         )
+-        bias = self.net(edge_feat.to(candidate_unit.dtype))
+-        return bias.view(B, M, M, self.n_blocks, self.n_heads).permute(3, 0, 4, 1, 2)
++        return tuple(_SparsePeerBias(peer_idx, peer_valid, bias[..., b_idx, :]) for b_idx in range(self.n_blocks))
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index 68d66ee..f5e33e1 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -262,18 +262,20 @@ class Ranker(nn.Module):
+                 else:
+                     covis = torch.zeros_like(batch.candidate_numeric[..., 0])
+ 
++        tie_key = None
++        if self.peer_retrieval is not None or self.set_edge_bias is not None:
++            tie_key = candidate_tie_key(
++                candidate, batch.candidate_no_embedding, batch.candidate_category,
++                batch.candidate_numeric, batch.inputs, batch.finetune_extras,
++                candidate_mask=batch.candidate_mask,
++            )
++
+         set_biases = None
+         if self.set_edge_bias is not None:
+             set_biases = self.set_edge_bias(
+                 candidate, batch.candidate_mask, batch.candidate_no_embedding,
+                 batch.candidate_category, batch.candidate_numeric, covis,
+-            )
+-
+-        tie_key = None
+-        if self.peer_retrieval is not None:
+-            tie_key = candidate_tie_key(
+-                candidate, batch.candidate_no_embedding, batch.candidate_category,
+-                batch.candidate_numeric, batch.inputs, batch.finetune_extras,
++                tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+             )
+ 
+         # Attention prior of the cross blocks: cosine to the user (key 0) and to each history item.
+@@ -290,14 +292,16 @@ class Ranker(nn.Module):
+             if block_idx == 0 and self.peer_retrieval is not None:
+                 token = token + self.peer_retrieval(
+                     token, candidate, batch.candidate_mask, batch.candidate_no_embedding,
+-                    batch.candidate_category, batch.candidate_numeric, covis, tie_key=tie_key,
++                    batch.candidate_category, batch.candidate_numeric, covis,
++                    tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+                 )
+             edge_bias = None if set_biases is None else set_biases[block_idx]
+             token = among_candidates(token, batch.candidate_mask, bias=edge_bias)
+         if not self.set_blocks and self.peer_retrieval is not None:
+             token = token + self.peer_retrieval(
+                 token, candidate, batch.candidate_mask, batch.candidate_no_embedding,
+-                batch.candidate_category, batch.candidate_numeric, covis, tie_key=tie_key,
++                batch.candidate_category, batch.candidate_numeric, covis,
++                tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+             )
+         token = token + domain
+         if gamma_hidden is not None and beta_hidden is not None:
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index b6018e6..6603598 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -504,6 +504,7 @@ def subsample_batch(
+         if (batch.lag_features is not None and batch.lag_features.ndim == 3)
+         else batch.lag_features
+     )
++    sub_item_id = _gather_cand_1d(batch.candidate_item_id, gather_idx) if batch.candidate_item_id is not None else None
+ 
+     sub_batch = replace(
+         batch,
+@@ -519,6 +520,7 @@ def subsample_batch(
+         target=sub_target,
+         position=sub_pos,
+         finetune_extras=sub_ft,
++        candidate_item_id=sub_item_id,
+         candidate_covis=sub_covis,
+         lag_features=sub_lag,
+     )
+diff --git a/tests/test_track2.py b/tests/test_track2.py
+index 0989569..60584a4 100644
+--- a/tests/test_track2.py
++++ b/tests/test_track2.py
+@@ -64,6 +64,7 @@ def _make_synthetic_batch(
+ 
+     cand_cat = torch.randint(0, N_CATEGORIES, (B, m_padded), generator=g)
+     cand_num = torch.randn(B, m_padded, 5, generator=g)
++    cand_item_id = torch.arange(1, B * m_padded + 1, dtype=torch.long).view(B, m_padded) + 10_000
+     inputs = torch.randn(B, m_padded, n_inputs, generator=g)
+ 
+     if with_clones:
+@@ -97,6 +98,7 @@ def _make_synthetic_batch(
+             cand_no_emb[b, m:] = cand_no_emb[b, 0:1]
+             cand_cat[b, m:] = cand_cat[b, 0:1]
+             cand_num[b, m:] = cand_num[b, 0:1]
++            cand_item_id[b, m:] = cand_item_id[b, 0:1]
+             inputs[b, m:] = inputs[b, 0:1]
+ 
+     slot_k = torch.arange(k_padded)[None, :]
+@@ -165,6 +167,7 @@ def _make_synthetic_batch(
+         target=target,
+         position=position,
+         history_item_id=hist_item_id,
++        candidate_item_id=cand_item_id,
+     )
+ 
+ 
+@@ -188,6 +191,7 @@ def _permute_batch_candidates(batch: Batch, perm: torch.Tensor) -> Batch:
+         "target",
+         "position",
+         "finetune_extras",
++        "candidate_item_id",
+         "candidate_covis",
+     ):
+         val = getattr(b, name)
+@@ -709,3 +713,313 @@ def test_checkpoint_round_trip_with_track2(tmp_path: Path):
+     batch = _make_synthetic_batch(feed_sizes=[10], m_padded=16, history_lengths=[16], k_padded=16, n_inputs=34)
+     with torch.no_grad():
+         assert torch.equal(mdl(batch), restored(batch))
++
++
++def test_fast_peerslate_sparse_edge_bias_no_fp64_or_4d_sdpa_mask(monkeypatch):
++    import torch.nn.functional as f_mod
++
++    from avito_ranker.model.blocks import PeerEdgeBias, _SparsePeerBias, candidate_tie_key
++
++    cfg = _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    torch.manual_seed(77)
++    mdl = Ranker(cfg).eval()
++    _activate_zero_init_layers(mdl)
++    batch = _make_synthetic_batch(
++        feed_sizes=[40], m_padded=48, history_lengths=[16], k_padded=16, n_inputs=34,
++        with_clones=True, extreme_f1=True,
++    )
++
++    tie_key = candidate_tie_key(
++        batch.candidate_unit, batch.candidate_no_embedding, batch.candidate_category,
++        batch.candidate_numeric, batch.inputs, candidate_mask=batch.candidate_mask,
++    )
++    assert tie_key.dtype == torch.float32
++
++    edge_mod = PeerEdgeBias(n_blocks=2, n_heads=4)
++    sparse_biases = edge_mod(
++        batch.candidate_unit, batch.candidate_mask, batch.candidate_no_embedding,
++        batch.candidate_category, batch.candidate_numeric,
++        tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
++    )
++    assert sparse_biases is not None and len(sparse_biases) == 2
++    assert isinstance(sparse_biases[0], _SparsePeerBias)
++    assert sparse_biases[0].edge_logits.shape == (1, 48, 16, 4)
++
++    sdpa_masks: list[tuple[torch.dtype, tuple[int, ...]]] = []
++    orig_sdpa = f_mod.scaled_dot_product_attention
++
++    def spy_sdpa(q, k, v, attn_mask=None, **kw):
++        if attn_mask is not None:
++            sdpa_masks.append((attn_mask.dtype, tuple(attn_mask.shape)))
++        return orig_sdpa(q, k, v, attn_mask=attn_mask, **kw)
++
++    monkeypatch.setattr(f_mod, "scaled_dot_product_attention", spy_sdpa)
++    with torch.no_grad():
++        scores = mdl(batch)
++    assert torch.isfinite(scores[batch.candidate_mask]).all()
++    assert (torch.bool, (1, 1, 1, 48)) in sdpa_masks
++    assert all(m_dtype == torch.bool for m_dtype, m_shape in sdpa_masks if m_shape[-1] == 48)
++
++
++@pytest.mark.parametrize("m_size", [128, 256, 512])
++def test_fast_peerslate_large_feed_hard_clone_and_extreme_f1_equivariance(m_size: int):
++    from avito_ranker.model.blocks import PeerEdgeBias, _select_top_peers, candidate_tie_key
++
++    cfg = _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    torch.manual_seed(999)
++    mdl = Ranker(cfg).eval()
++    _activate_zero_init_layers(mdl)
++
++    batch = _make_synthetic_batch(
++        feed_sizes=[m_size], m_padded=m_size, history_lengths=[16], k_padded=16,
++        n_inputs=cfg.view.n_inputs, seed=313, with_clones=True, extreme_f1=True,
++    )
++    for j in range(10, 30):
++        batch.candidate_embedding[0, j] = batch.candidate_embedding[0, 10].clone()
++        batch.candidate_unit[0, j] = batch.candidate_unit[0, 10].clone()
++        batch.candidate_category[0, j] = batch.candidate_category[0, 10]
++        batch.candidate_numeric[0, j, 0] = 1e10 if j % 2 == 0 else -1e10
++        batch.candidate_numeric[0, j, 1] = float(j)
++
++    dense0 = mdl.dense_features(batch)
++    g = torch.Generator().manual_seed(m_size)
++    perm = torch.randperm(m_size, generator=g)[None, :]
++    b_perm = _permute_batch_candidates(batch, perm)
++    dense1 = dense0.gather(1, perm[..., None].expand_as(dense0))
++    with torch.no_grad():
++        s0 = mdl(batch, dense0)
++        s1 = mdl(b_perm, dense1)
++    max_diff = float((s1 - s0.gather(1, perm))[b_perm.candidate_mask].abs().max())
++    assert max_diff < 1e-5, f"M={m_size} permutation parity diff {max_diff}"
++
++    tk0 = candidate_tie_key(
++        batch.candidate_unit, batch.candidate_no_embedding, batch.candidate_category,
++        batch.candidate_numeric, batch.inputs, candidate_mask=batch.candidate_mask,
++    )
++    tk1 = candidate_tie_key(
++        b_perm.candidate_unit, b_perm.candidate_no_embedding, b_perm.candidate_category,
++        b_perm.candidate_numeric, b_perm.inputs, candidate_mask=b_perm.candidate_mask,
++    )
++    p0, v0, _ = _select_top_peers(
++        batch.candidate_unit, batch.candidate_mask, batch.candidate_no_embedding,
++        batch.candidate_category, batch.candidate_numeric,
++        tie_key=tk0, candidate_item_id=batch.candidate_item_id,
++    )
++    p1, v1, _ = _select_top_peers(
++        b_perm.candidate_unit, b_perm.candidate_mask, b_perm.candidate_no_embedding,
++        b_perm.candidate_category, b_perm.candidate_numeric,
++        tie_key=tk1, candidate_item_id=b_perm.candidate_item_id,
++    )
++    assert torch.equal(v1, v0.gather(1, perm[..., None].expand_as(v0)))
++    assert torch.equal(perm[0][p1[0]][v1[0]], p0[0][perm[0]][v1[0]])
++    assert isinstance(mdl.set_edge_bias, PeerEdgeBias)
++
++
++def test_w13_01_select_top_peers_bf16_autocast_parity(monkeypatch):
++    """W13-01: outer autocast(bfloat16) and allow_tf32=True must never downcast _select_top_peers cosines."""
++    from avito_ranker.model.blocks import _select_top_peers
++
++    m_cand = 18
++    unit = torch.zeros(1, m_cand, 128, dtype=torch.float32)
++    # Candidate 0 is along dim 0.
++    unit[0, 0, 0] = 1.0
++    # Construct 14 peers with cosines clustered closely around 0.5010..0.5023 (bf16 collapses 0.50104 and 0.50131 to 0.5000).
++    for j in range(1, m_cand):
++        c = 0.5008 + 0.00027 * j
++        s = (1.0 - c * c) ** 0.5
++        unit[0, j, 0] = c
++        unit[0, j, 1 + (j % 32)] = s
++    # Also place two near-threshold clones on 0.8999 vs 0.9001 relative to candidate 0.
++    unit[0, 1, 0] = 0.8999
++    unit[0, 1, 1:] = 0.0
++    unit[0, 1, 2] = (1.0 - 0.8999 ** 2) ** 0.5
++    unit[0, 2, 0] = 0.9001
++    unit[0, 2, 1:] = 0.0
++    unit[0, 2, 3] = (1.0 - 0.9001 ** 2) ** 0.5
++
++    mask = torch.ones(1, m_cand, dtype=torch.bool)
++    no_emb = torch.zeros(1, m_cand, dtype=torch.bool)
++    cat = torch.zeros(1, m_cand, dtype=torch.long)
++    num = torch.zeros(1, m_cand, 5)
++    item_ids = torch.arange(m_cand, 0, -1, dtype=torch.long)[None, :]  # reverse order vs cosine
++
++    # Verify autocast + tf32 state seen inside torch.bmm matches fp32 (autocast off, tf32 off).
++    seen_autocast_in_bmm: list[bool] = []
++    seen_tf32_in_bmm: list[bool] = []
++    orig_bmm = torch.bmm
++
++    def spy_bmm(a, b):
++        seen_autocast_in_bmm.append(torch.is_autocast_enabled("cpu"))
++        seen_tf32_in_bmm.append(bool(torch.backends.cuda.matmul.allow_tf32))
++        assert a.dtype == torch.float32 and b.dtype == torch.float32
++        return orig_bmm(a, b)
++
++    p_ref, v_ref, cos_ref = _select_top_peers(
++        unit, mask, no_emb, cat, num, candidate_item_id=item_ids
++    )
++    assert cos_ref[0, 0, 1].item() <= 0.90 < cos_ref[0, 0, 2].item()
++
++    prev_tf32 = torch.backends.cuda.matmul.allow_tf32
++    torch.backends.cuda.matmul.allow_tf32 = True
++    monkeypatch.setattr(torch, "bmm", spy_bmm)
++    try:
++        with torch.autocast("cpu", dtype=torch.bfloat16):
++            p_auto, v_auto, cos_auto = _select_top_peers(
++                unit, mask, no_emb, cat, num, candidate_item_id=item_ids
++            )
++    finally:
++        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
++
++    assert seen_autocast_in_bmm == [False]
++    assert seen_tf32_in_bmm == [False]
++    assert torch.equal(p_ref, p_auto)
++    assert torch.equal(v_ref, v_auto)
++    assert torch.equal(cos_ref, cos_auto)
++
++
++def test_w13_02_lexicographic_tiebreak_slot0_padding_and_peeredgebias_parity():
++    """W13-02: primary fp32 cosine never flips on 1e-5 gaps; cand_item_id breaks ties; padding & PeerEdgeBias match."""
++    from avito_ranker.model.blocks import _select_top_peers, candidate_tie_key
++
++    # 1. Two unequal peers (0.50015 vs 0.50010) must never flip even if tie_key / item_id disagrees.
++    m_cand = 16
++    unit = torch.zeros(1, m_cand, 128)
++    unit[0, 0, 0] = 1.0
++    for j in range(1, m_cand):
++        c = 0.50010 if j == 1 else (0.50015 if j == 2 else 0.1 + 0.01 * j)
++        unit[0, j, 0] = c
++        unit[0, j, 1 + (j % 40)] = (1.0 - c * c) ** 0.5
++    mask = torch.ones(1, m_cand, dtype=torch.bool)
++    no_emb = torch.zeros(1, m_cand, dtype=torch.bool)
++    cat = torch.zeros(1, m_cand, dtype=torch.long)
++    num = torch.zeros(1, m_cand, 5)
++    # Give inferior cosine candidate (j=1, cos=0.50010) larger tie_key=0.99 and smaller item_id=1.
++    tie_key = torch.full((1, m_cand), 0.5)
++    tie_key[0, 1] = 0.99
++    tie_key[0, 2] = 0.01
++    item_ids = torch.arange(100, 100 + m_cand, dtype=torch.long)[None, :]
++    item_ids[0, 1] = 1
++    item_ids[0, 2] = 999999
++
++    p_idx, _, _ = _select_top_peers(
++        unit, mask, no_emb, cat, num, tie_key=tie_key, candidate_item_id=item_ids
++    )
++    cos_peers = p_idx[0, 0, :12].tolist()
++    assert cos_peers.index(2) < cos_peers.index(1), "tie-breaker inverted unequal cosines 0.50015 vs 0.50010"
++
++    # 2. Tied cosines break canonically by cand_item_id and stay equivariant under candidate permutations.
++    unit[0, 3:8] = unit[0, 3:4].clone()
++    item_ids[0, 3:8] = torch.tensor([500, 10, 400, 20, 300])
++    p_a, v_a, _ = _select_top_peers(unit, mask, no_emb, cat, num, candidate_item_id=item_ids)
++    perm = torch.tensor([[0, 7, 5, 3, 6, 4, 2, 1, 8, 9, 10, 11, 12, 13, 14, 15]])
++    p_b, v_b, _ = _select_top_peers(
++        unit.gather(1, perm[..., None].expand_as(unit)),
++        mask.gather(1, perm),
++        no_emb.gather(1, perm),
++        cat.gather(1, perm),
++        num.gather(1, perm[..., None].expand_as(num)),
++        candidate_item_id=item_ids.gather(1, perm),
++    )
++    assert torch.equal(v_b, v_a.gather(1, perm[..., None].expand_as(v_a)))
++    assert torch.equal(perm[0][p_b[0]][v_b[0]], p_a[0][perm[0]][v_a[0]])
++
++    # 3. Slot-0 / padding repeats must never change candidate_tie_key on valid slots.
++    b_long = _make_synthetic_batch(feed_sizes=[6], m_padded=48, history_lengths=[8], k_padded=16, n_inputs=34, seed=19)
++    b_alt_pad = _clone_batch(b_long)
++    for idx_pad in range(6, 48):
++        b_alt_pad.candidate_unit[0, idx_pad] = b_long.candidate_unit[0, 3].clone()
++        b_alt_pad.candidate_numeric[0, idx_pad] = b_long.candidate_numeric[0, 3].clone()
++        b_alt_pad.candidate_category[0, idx_pad] = b_long.candidate_category[0, 3]
++        b_alt_pad.inputs[0, idx_pad] = b_long.inputs[0, 3].clone()
++    tk_long = candidate_tie_key(
++        b_long.candidate_unit, b_long.candidate_no_embedding, b_long.candidate_category,
++        b_long.candidate_numeric, b_long.inputs, candidate_mask=b_long.candidate_mask,
++    )
++    tk_alt = candidate_tie_key(
++        b_alt_pad.candidate_unit, b_alt_pad.candidate_no_embedding, b_alt_pad.candidate_category,
++        b_alt_pad.candidate_numeric, b_alt_pad.inputs, candidate_mask=b_alt_pad.candidate_mask,
++    )
++    assert float((tk_alt[0, :6] - tk_long[0, :6]).abs().max()) == 0.0
++
++    # 4. In Ranker.forward, PeerEdgeBias receives exact same tie_key & candidate_item_id as CandidatePeerRetrieval.
++    cfg = _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    mdl = Ranker(cfg).eval()
++    recorded: dict[str, tuple[torch.Tensor | None, torch.Tensor | None]] = {}
++    orig_peer = mdl.peer_retrieval.forward
++    orig_bias = mdl.set_edge_bias.forward
++
++    def spy_peer(*args, **kwargs):
++        recorded["peer"] = (kwargs.get("tie_key"), kwargs.get("candidate_item_id"))
++        return orig_peer(*args, **kwargs)
++
++    def spy_bias(*args, **kwargs):
++        recorded["bias"] = (kwargs.get("tie_key"), kwargs.get("candidate_item_id"))
++        return orig_bias(*args, **kwargs)
++
++    mdl.peer_retrieval.forward = spy_peer  # type: ignore[method-assign]
++    mdl.set_edge_bias.forward = spy_bias  # type: ignore[method-assign]
++    with torch.no_grad():
++        mdl(b_long)
++    assert recorded["peer"][0] is not None and recorded["bias"][0] is not None
++    assert torch.equal(recorded["peer"][0], recorded["bias"][0])
++    assert recorded["peer"][1] is b_long.candidate_item_id and recorded["bias"][1] is b_long.candidate_item_id
++
++
++def test_w13_03_apply_sparse_peer_bias_convex_constant_one():
++    """W13-03: _apply_sparse_peer_bias preserves constant v_j == 1.0 (zero false gradient)."""
++    from avito_ranker.model.blocks import GatedAttention, _SparsePeerBias, _apply_sparse_peer_bias
++
++    # Exact Mark audit counterexample: v_j == 1, bias = log(3), q = k = 0 -> must give 1.0, grad == 0.0.
++    q = torch.zeros(1, 4, 2, 8)
++    k = torch.zeros(1, 4, 2, 8)
++    v = torch.ones(1, 4, 2, 8)
++    out_sdpa = torch.ones(1, 4, 2, 8)
++    peer_idx = torch.tensor([[[1], [0]]], dtype=torch.long)
++    peer_valid = torch.ones(1, 2, 1, dtype=torch.bool)
++    edge_logits = torch.full((1, 2, 1, 4), float(torch.log(torch.tensor(3.0))), requires_grad=True)
++    bias = _SparsePeerBias(peer_idx=peer_idx, peer_valid=peer_valid, edge_logits=edge_logits)
++
++    res = _apply_sparse_peer_bias(q, k, v, out_sdpa, bias, dropout_p=0.0, training=False)
++    torch.testing.assert_close(res, torch.ones_like(res), atol=1e-6, rtol=1e-6)
++    res.sum().backward()
++    assert edge_logits.grad is not None
++    torch.testing.assert_close(edge_logits.grad, torch.zeros_like(edge_logits.grad), atol=1e-7, rtol=1e-7)
++
++    # Zero edge_logits gives exact parity with base SDPA output even for non-constant values.
++    v_rand = torch.randn(1, 4, 6, 8)
++    q_rand = torch.randn(1, 4, 6, 8)
++    k_rand = torch.randn(1, 4, 6, 8)
++    mask_rand = torch.ones(1, 6, dtype=torch.bool)
++    p_idx = torch.tensor([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2], [0, 1, 2], [0, 1, 2]], dtype=torch.long)[None]
++    p_val = torch.ones(1, 6, 3, dtype=torch.bool)
++    b_zero = _SparsePeerBias(p_idx, p_val, torch.zeros(1, 6, 3, 4))
++    out_base = torch.nn.functional.scaled_dot_product_attention(q_rand, k_rand, v_rand, attn_mask=mask_rand[:, None, None, :])
++    assert torch.equal(_apply_sparse_peer_bias(q_rand, k_rand, v_rand, out_base, b_zero, 0.0, False), out_base)
++
++    # Randomized constant-one checks across feed sizes & training dropout=0.2 through GatedAttention internals.
++    attn = GatedAttention(d=32, n_heads=4, dropout=0.2, gate_stream=5)
++    for m_cand in (2, 5, 20):
++        idx_m = torch.tensor(
++            [[[j for j in range(m_cand) if j != i][:4] + [0] * max(0, 4 - (m_cand - 1)) for i in range(m_cand)]],
++            dtype=torch.long,
++        )
++        val_m = torch.tensor(
++            [[[True] * min(4, m_cand - 1) + [False] * max(0, 4 - (m_cand - 1)) for _ in range(m_cand)]],
++            dtype=torch.bool,
++        )
++        logits_m = torch.randn(1, m_cand, idx_m.shape[-1], 4, requires_grad=True)
++        q_m = torch.randn(1, 4, m_cand, 8)
++        k_m = torch.randn(1, 4, m_cand, 8)
++        v_ones = torch.ones(1, 4, m_cand, 8)
++        sdpa_m = torch.nn.functional.scaled_dot_product_attention(
++            q_m, k_m, v_ones, attn_mask=torch.ones(1, m_cand, dtype=torch.bool)[:, None, None, :]
++        )
++        for train_mode in (False, True):
++            if logits_m.grad is not None:
++                logits_m.grad.zero_()
++            res_m = _apply_sparse_peer_bias(
++                q_m, k_m, v_ones, sdpa_m, _SparsePeerBias(idx_m, val_m, logits_m), attn.dropout if train_mode else 0.0, train_mode
++            )
++            torch.testing.assert_close(res_m, torch.ones_like(res_m), atol=1e-5, rtol=1e-5)
++            res_m.sum().backward()
++            torch.testing.assert_close(logits_m.grad, torch.zeros_like(logits_m.grad), atol=1e-6, rtol=1e-6)

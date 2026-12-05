@@ -1,0 +1,51 @@
+@echo off
+REM 17.11 Fable J #0: predict 47 closed far nets on val3 (ranker feeds days 11-13) for judge j_far.py; no training
+if not exist D:\avitoTech\val3\DONE (echo val3 not ready >> runs_val3_rejudge.log & goto :eof)
+if not exist runs\far_cv_do05\val2_pred_v3.parquet %PY% eval_val2.py runs\far_cv_do05 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_e3_cv\val2_pred_v3.parquet %PY% eval_val2.py runs\far_e3_cv --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hn_do05\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hn_do05 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hn_e3\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hn_e3 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_pdo05\val2_pred_v3.parquet %PY% eval_val2.py runs\far_pdo05 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ptc12\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ptc12 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_gelu_e3\val2_pred_v3.parquet %PY% eval_val2.py runs\far_gelu_e3 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_cv_lr06\val2_pred_v3.parquet %PY% eval_val2.py runs\far_cv_lr06 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_cv_hl2\val2_pred_v3.parquet %PY% eval_val2.py runs\far_cv_hl2 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_pl5\val2_pred_v3.parquet %PY% eval_val2.py runs\far_pl5 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_pl10\val2_pred_v3.parquet %PY% eval_val2.py runs\far_pl10 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_tau3w2\val2_pred_v3.parquet %PY% eval_val2.py runs\far_tau3w2 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_tau3w1\val2_pred_v3.parquet %PY% eval_val2.py runs\far_tau3w1 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_tau1\val2_pred_v3.parquet %PY% eval_val2.py runs\far_tau1 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_tau3\val2_pred_v3.parquet %PY% eval_val2.py runs\far_tau3 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hn_excl\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hn_excl --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hn_exp\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hn_exp --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_feq\val2_pred_v3.parquet %PY% eval_val2.py runs\far_feq --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_rw3\val2_pred_v3.parquet %PY% eval_val2.py runs\far_rw3 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_rw10\val2_pred_v3.parquet %PY% eval_val2.py runs\far_rw10 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_rw30\val2_pred_v3.parquet %PY% eval_val2.py runs\far_rw30 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ptc24\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ptc24 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ptc24_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ptc24_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ptc12_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ptc12_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_pw12\val2_pred_v3.parquet %PY% eval_val2.py runs\far_pw12 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_pjit12\val2_pred_v3.parquet %PY% eval_val2.py runs\far_pjit12 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_psl12\val2_pred_v3.parquet %PY% eval_val2.py runs\far_psl12 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_h4\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_h4 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_h4_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_h4_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ifilm\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ifilm --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_ifilm_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_ifilm_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_s23\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_s23 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_d256_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_d256_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_imlp_e6_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_imlp_e6_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hn_d192_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hn_d192_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_cv_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_cv_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_kd\val2_pred_v3.parquet %PY% eval_val2.py runs\far_kd --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_kd_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_kd_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_f32\val2_pred_v3.parquet %PY% eval_val2.py runs\far_f32 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_f32_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_f32_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_f32_s23\val2_pred_v3.parquet %PY% eval_val2.py runs\far_f32_s23 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_f32_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_f32_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_f32_e6_s22\val2_pred_v3.parquet %PY% eval_val2.py runs\far_f32_e6_s22 --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+if not exist runs\far_hist\val2_pred_v3.parquet %PY% eval_val2.py runs\far_hist --v2 D:\avitoTech\val3 --tag v3 >> runs_val3_rejudge.log 2>&1
+echo done > tasks\088dz_val3_rejudge.done

@@ -1,0 +1,7 @@
+@echo off
+REM 14.11 near pair seed (8+4, 8 ep.) with --fp32-sim (far_f32 vs far_tau3w1 +0.0007 +- 0.0006, principled fix of bf16 cos). Member of the final ensemble; without 32 feature files (OOF for the stack)
+if not exist D:\avitoTech\feats\covis_pair\DONE (echo pair covis not ready >> runs_nn_pair12_s40.log & goto :eof)
+if not exist runs\nn_pair12_s40\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_pair12_s40 --aux-pos 1.0 --aux-tau 3 --epochs 8 --eval-every 15000 --seed 40 --ema 0.999 --istat --covis --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --fp32-sim --exclude-dir %FEATS%\train >> runs_nn_pair12_s40.log 2>&1
+)
+if exist runs\nn_pair12_s40\submission.parquet echo done > tasks\074_nn_pair12_s40.done

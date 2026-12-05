@@ -1,0 +1,1626 @@
+#!/usr/bin/env python3
+"""
+Avito ML Cup 2026 — нейросетевой ранкер (для GPU).
+
+Идея: кандидаты ленты "смотрят" на всю историю пользователя (до 256 событий) через
+cross-attention и друг на друга через self-attention. Плюс явные сходства
+(кандидат·пользователь, max/top5 сходство с историей), которые сеть получает на вход.
+
+Позиционный сдвиг train снимается "двухбашенной" схемой (PAL):
+  logit_train = relevance(кандидат, пользователь, история) + bias(pos)
+На val/test используется только relevance. Лосс по умолчанию — listwise softmax.
+
+Вход: сырые данные (не признаки из 02_features). Выход в формате, совместимом с
+04_blend.py: <out>/val_pred.parquet и <out>/submission.parquet.
+
+Примеры:
+  # быстрая проверка (1/16 train, 1 эпоха)
+  python nn_rank.py train --data "D:\\...\\competition" --out runs\\nn_quick --train-every 16
+  # полный train
+  python nn_rank.py train --data "D:\\...\\competition" --out runs\\nn1 --epochs 2
+  # предсказания лучшего чекпойнта (делается и автоматически в конце train)
+  python nn_rank.py predict --data "D:\\...\\competition" --out runs\\nn1
+"""
+import argparse
+import json
+import math
+import os
+import queue
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from common import L, find_root, ndcg, parts
+
+FEATS = ["f1", "f2", "f3", "f4", "f5"]
+NSIM = 6
+T0 = time.time()
+
+
+def log(*a):
+    print(f"[{time.time() - T0:7.0f}s]", *a, flush=True)
+
+
+# =============================================================================== data
+def load_embeddings(data, split, ram):
+    d = Path(data) / split / "item_embeddings"
+    meta = json.loads((d / "data.meta").read_text())
+    shape = tuple(meta["shape"])
+    if ram:
+        t = time.time()
+        E = np.fromfile(d / "data.memmap", dtype=meta["dtype"]).reshape(shape)
+        log(f"эмбеддинги {split} в RAM: {E.nbytes / 1e9:.1f} GB за {time.time() - t:.0f}s")
+        return E
+    return np.memmap(d / "data.memmap", dtype=meta["dtype"], mode="r", shape=shape, order=meta.get("order", "C"))
+
+
+POP = {}          # split -> (log(cand_count + 0.5), log(hist_count + 0.5)) по item_id; заполняет load_pop
+POP_DIR = Path(r"D:\avitoTech\feats")
+
+
+def load_pop(data, split):
+    """Частоты item среди кандидатов и в историях своей части датасета (из 02_features.py)."""
+    if split in POP:
+        return
+    nfeeds = sum(pq.ParquetFile(f).metadata.num_rows for f in parts(data, split))
+    z = np.load(POP_DIR / f"popularity_{split}.npz")
+    POP[split] = tuple(np.log(z[k].astype(np.float32) * nfeeds + 0.5).astype(np.float32) for k in ("cand", "hist"))
+    log(f"популярность {split}: {nfeeds:,} лент")
+
+
+ISTAT = None      # статистики train по корзинам времени (10_itemstats.py); заполняет load_istat
+ISTAT_PATH = Path(r"D:\avitoTech\feats\istats.npz")
+IST_EVAL_WINDOW = 3  # окно istat для val/test: 3 = A+B+C (весь train); 2 = A+B (режим «дальний val», --day-max 8)
+NIST = 8          # число признаков istat на кандидата
+K_SM = 3.0        # сглаживание CTR
+
+
+IST_LAG = False      # --ist-lag: строки train получают статистики с отставанием как на тесте (C -> только A, B -> нет)
+
+
+def set_ist_lag(v):
+    global IST_LAG
+    IST_LAG = bool(v)
+    if IST_LAG:
+        log("istat с отставанием: строки C (дни 11-13) видят только A (дни 0-4, отставание 7-9 дней), строки B — нет статистик")
+
+
+def set_ist_eval_window(w):
+    global IST_EVAL_WINDOW
+    IST_EVAL_WINDOW = int(w)
+    if IST_EVAL_WINDOW != 3:
+        log(f"istat для val/test: окно {IST_EVAL_WINDOW} (1 = A, 2 = A+B, 3 = A+B+C)")
+
+
+def load_istat():
+    """Окна «прошлого»: 1 = A (для строк train из B), 2 = A+B (для C), 3 = A+B+C (для val/test); 0 = нет.
+    Счётчики нормированы на объём окна (в единицах «весь train»), чтобы масштаб не зависел от длины окна."""
+    global ISTAT
+    if ISTAT is not None:
+        return
+    z = np.load(ISTAT_PATH)
+    res = {}
+    for key in ("item", "user"):
+        parts_ = {b: [z[f"{key}_{s}_{b}"].astype(np.float32) for s in "nye"] for b in "ABC"}
+        tot = {b: float(z[f"item_n_{b}"].sum()) for b in "ABC"}
+        full = sum(tot.values())
+        res[key] = {}
+        for v, bs in [(1, "A"), (2, "AB"), (3, "ABC")]:
+            n = sum(parts_[b][0] for b in bs)
+            y = sum(parts_[b][1] for b in bs)
+            e = sum(parts_[b][2] for b in bs)
+            scale = full / sum(tot[b] for b in bs)
+            res[key][v] = (n * scale, y * scale, np.log((y + K_SM) / (e + K_SM)).astype(np.float32))
+    ISTAT = res
+    log(f"istat: загружено {ISTAT_PATH}")
+
+
+ISTAT2 = None     # 10b_itemstats2.py: популярность в историях + пользователь x категория, по корзинам
+ISTAT2_PATH = Path(r"D:\avitoTech\feats\istats2.npz")
+NIST2 = 5         # [log1p hist_item, log1p n_ucat, logCTR_ucat, ucat встречалась, z(log hist) в ленте (считается в forward)]
+
+
+def load_istat2():
+    global ISTAT2
+    if ISTAT2 is not None:
+        return
+    z = np.load(ISTAT2_PATH)
+    ev = z["hist_events"]
+    hist = {b: z[f"hist_{b}"].astype(np.float32) for b in "ABC"}
+    ucat = {b: [z[f"ucat_{s}_{b}"].astype(np.float32) for s in "nye"] for b in "ABC"}
+    tot_ev = float(ev.sum())
+    tot_imp = {b: float(ucat[b][0].sum()) for b in "ABC"}
+    res = {"keys": z["ucat_keys"], "hist": {}, "ucat": {}}
+    for v, bs in [(1, "A"), (2, "AB"), (3, "ABC")]:
+        idx = ["ABC".index(b) for b in bs]
+        res["hist"][v] = (sum(hist[b] for b in bs) * (tot_ev / sum(ev[i] for i in idx))).astype(np.float32)
+        n = sum(ucat[b][0] for b in bs)
+        y = sum(ucat[b][1] for b in bs)
+        e = sum(ucat[b][2] for b in bs)
+        sc = sum(tot_imp.values()) / sum(tot_imp[b] for b in bs)
+        res["ucat"][v] = ((n * sc).astype(np.float32), np.log((y + K_SM) / (e + K_SM)).astype(np.float32))
+    ISTAT2 = res
+    log(f"istat2: загружено {ISTAT2_PATH}, пар пользователь x категория {len(res['keys']):,}")
+
+
+ITEMF = None      # 11_itemf.py: item_id -> (f4, f5) — свойства товара; для событий ИСТОРИИ (у них f-признаков нет)
+ITEMF_PATH = Path(r"D:\avitoTech\feats\itemf.npz")
+NHF = 5           # [|f4-ср.ист|, |f5-ср.ист|, |f4-ср.10|, |f5-ср.10|, доля известных] — считается в forward
+
+
+def load_itemf():
+    global ITEMF
+    if ITEMF is not None:
+        return
+    z = np.load(ITEMF_PATH)
+    ITEMF = (z["f4"], z["f5"], z["n"] > 0)
+    log(f"itemf: загружено {ITEMF_PATH}, товаров с f4/f5 {int(ITEMF[2].sum()):,}")
+
+
+IDV = None        # 12_idvocab.py: отсортированные item_id частых товаров (>= 20 показов в train) для --idemb
+IDV_PATH = Path(r"D:\avitoTech\feats\idvocab.npz")
+IDEMB_DIM = 32
+
+
+def load_idv():
+    global IDV
+    if IDV is not None:
+        return
+    IDV = np.load(IDV_PATH)["ids"].astype(np.int64)
+    log(f"idvocab: загружено {IDV_PATH}, товаров {len(IDV):,}")
+
+
+def idv_lookup(ids):
+    """item_id -> индекс в таблице эмбеддингов (1..V), 0 = товара нет в словаре."""
+    x = ids.astype(np.int64)
+    j = np.minimum(np.searchsorted(IDV, x), len(IDV) - 1)
+    return np.where(IDV[j] == x, j + 1, 0).astype(np.int64)
+
+
+CPOP = None       # 13_cpop.py: популярность в своём периоде по опорной выборке чужих лент
+CPOP_PATH = Path(r"D:\avitoTech\feats\cpop.npz")
+NCPOP = 5         # [log1p ch, log1p cc, ch>0, z(log1p ch) в ленте, z(log1p cc) в ленте] — z считаются в forward
+
+
+def load_cpop():
+    global CPOP
+    if CPOP is not None:
+        return
+    z = np.load(CPOP_PATH)
+    n_tbl = sum(1 for k in z.files if k.startswith("tbl_keys_"))
+    CPOP = {"tables": [(z[f"tbl_keys_{k}"].astype(np.int64), z[f"tbl_ch_{k}"].astype(np.float32), z[f"tbl_cc_{k}"].astype(np.float32))
+                       for k in range(n_tbl)],
+            "train_tbl": z["train_tbl"], "val_tbl": int(z["val_tbl"][0]), "test_tbl": int(z["test_tbl"][0]),
+            "test_ref": np.sort(z["test_ref"].astype(np.int64))}
+    log(f"cpop: загружено {CPOP_PATH}, таблиц {n_tbl}")
+
+
+COVIS = False     # 16_covis.py: совместная встречаемость товаров в историях train (флаг --covis)
+COVIS_DIR = Path(r"D:\avitoTech\feats\covis_nn")
+NCV = 4           # [log1p(1000 cv30), log1p(1000 cv256), log1p(nU), индекс есть] + 2 z-score в ленте (в forward)
+
+
+COVIS_PAIR = False    # 19_covis_pair.py: covis для каждой пары (кандидат, событие истории); вход --arch pair
+COVIS_PAIR_DIR = Path(r"D:\avitoTech\feats\covis_pair")
+
+
+def load_covis_pair():
+    global COVIS_PAIR
+    if not COVIS_PAIR:
+        assert (COVIS_PAIR_DIR / "DONE").exists(), f"нет {COVIS_PAIR_DIR / 'DONE'} — сначала 19_covis_pair.py"
+        COVIS_PAIR = True
+        log(f"covis_pair: {COVIS_PAIR_DIR}")
+
+
+def load_covis():
+    global COVIS
+    if not COVIS:
+        assert (COVIS_DIR / "DONE").exists(), f"нет {COVIS_DIR / 'DONE'} — сначала 16_covis.py"
+        COVIS = True
+        log(f"covis: признаки из {COVIS_DIR}")
+
+
+def user_parity(u):
+    """Та же чётность, что в 13_cpop.py: строка train смотрит в выборку пользователей ДРУГОЙ чётности."""
+    u = np.asarray(u).astype(np.uint64)
+    return ((((u * np.uint64(2654435761)) % np.uint64(2 ** 32)) >> np.uint64(7)) & np.uint64(1)).astype(np.int64)
+
+
+DW = None         # 15_domain_weights.py: вес ленты train = доля её ячейки (история x длина ленты) в test / в train
+DW_PATH = Path(r"D:\avitoTech\feats\dw.npz")
+
+
+RND = None        # 18_rand_weights.py: вероятность, что лента train показана в случайном порядке (как val/test)
+RND_PATH = Path(r"D:\avitoTech\feats\rnd.npz")
+
+
+def load_rnd():
+    global RND
+    if RND is not None:
+        return
+    z = np.load(RND_PATH)
+    RND = (z["feed_id"], z["q"].astype(np.float32))
+    log(f"rnd: загружено {RND_PATH}, средняя вероятность случайной ленты {float(RND[1].mean()):.3f}")
+
+
+def load_dw():
+    global DW
+    if DW is not None:
+        return
+    z = np.load(DW_PATH)
+    DW = (z["h_bins"], z["n_bins"], z["w"].astype(np.float32))
+    log(f"dw: загружено {DW_PATH}, веса {float(DW[2].min()):.2f}..{float(DW[2].max()):.2f}")
+
+
+def day_bucket(ts):
+    d = (ts.astype(np.int64) + 3 * 3600) // 86400 - 20702          # день 0 = 06.09 (МСК)
+    return np.digitize(d, [5, 9])                                  # 0 = A, 1 = B, 2 = C
+
+
+def istat_lookup(table, ids):
+    n, y, lr = table
+    m = (ids >= 0) & (ids < len(n))
+    j = np.where(m, ids, 0)
+    nn_, yy, ll = n[j], y[j], lr[j]
+    nn_[~m], yy[~m], ll[~m] = 0, 0, 0
+    return nn_, yy, ll
+
+
+def pop_lookup(arr, ids):
+    out = np.full(len(ids), np.log(0.5), np.float32)
+    m = (ids >= 0) & (ids < len(arr))
+    out[m] = arr[ids[m]]
+    return out
+
+
+def pad_index(off, feeds, maxlen):
+    """Индексы для упаковки списков выбранных лент в матрицу [B, Lmax]."""
+    lens = np.minimum(off[feeds + 1] - off[feeds], maxlen)
+    B = len(feeds)
+    Lm = int(lens.max()) if B else 0
+    r = np.repeat(np.arange(B), lens)
+    c = np.arange(int(lens.sum())) - np.repeat(np.cumsum(lens) - lens, lens)
+    src = np.repeat(off[feeds], lens) + c
+    return r, c, src, B, Lm
+
+
+class Block:
+    """Один parquet-файл в памяти: плоские массивы + смещения."""
+
+    def __init__(self, path, E, hmax, split=None):
+        t = path if isinstance(path, pa.Table) else pq.read_table(path)
+        if split is None and not isinstance(path, pa.Table):
+            split = Path(path).parent.parent.name          # .../<split>/impressions/part-*.parquet
+        self.pop = POP.get(split)
+        self.E = E
+        # окно статистик для каждой ленты: train — только прошлые корзины, val/test — весь train
+        if ISTAT is not None or ISTAT2 is not None:
+            if split == "train":
+                self.ist_v = day_bucket(t.column("timestamp").to_numpy())     # 0 (A: нет), 1 (B: A), 2 (C: A+B)
+                if IST_LAG:
+                    self.ist_v = np.where(self.ist_v == 2, 1, 0)
+            else:
+                self.ist_v = np.full(t.num_rows, IST_EVAL_WINDOW)
+        self.user_id = t.column("user_id").to_numpy()
+        if CPOP is not None:
+            # своя опорная таблица для каждой ленты + надо ли вычесть свою ленту (val/test: она в выборке)
+            fid64 = t.column("feed_id").to_numpy().astype(np.int64)
+            if split == "train":
+                d = ((t.column("timestamp").to_numpy().astype(np.int64) + 3 * 3600) // 86400 - 20702)
+                d = np.clip(d, 0, len(CPOP["train_tbl"]) - 1)
+                self.cp_tbl = CPOP["train_tbl"][d, user_parity(self.user_id)].astype(np.int64)
+                self.cp_self = np.zeros(t.num_rows, np.float32)
+            else:
+                self.cp_tbl = np.full(t.num_rows, CPOP["val_tbl"] if split == "val" else CPOP["test_tbl"], np.int64)
+                inref = np.ones(t.num_rows, bool) if split == "val" else np.isin(fid64, CPOP["test_ref"])
+                self.cp_self = (inref & (self.user_id != 0)).astype(np.float32)
+        # день ленты (0 = 06.09 МСК) — для весов по давности
+        self.day = ((t.column("timestamp").to_numpy().astype(np.int64) + 3 * 3600) // 86400 - 20702).astype(np.int16)
+        self.hmax = hmax
+        self.n = t.num_rows
+        self.feed_id = t.column("feed_id").to_numpy()
+        self.user = L(t.column("user_embedding")).flat().reshape(-1, 128)
+        ci = L(t.column("item_id"))
+        self.coff = ci.off - ci.off[0]
+        self.item = ci.flat()
+        self.cemb = L(t.column("item_id__embedding_idx")).flat()
+        self.ccat = L(t.column("category_id")).flat()
+        self.cf = np.stack([L(t.column(k)).flat() for k in FEATS], 1).astype(np.float32)
+        self.target = L(t.column("target")).flat() if "target" in t.column_names else None
+        self.pos = L(t.column("pos")).flat() if "pos" in t.column_names else None
+        hi = L(t.column("history__item_id__embedding_idx"))
+        self.hoff = hi.off - hi.off[0]
+        self.hemb = hi.flat()
+        self.hitem = L(t.column("history__item_id")).flat() if (ITEMF is not None or IDV is not None) else None
+        self.hcat = L(t.column("history__category_id")).flat()
+        self.het = L(t.column("history__event_type")).flat()
+        self.hsrc = L(t.column("history__event_source")).flat()
+        self.ncand = np.diff(self.coff)
+        self.cv = None
+        if COVIS:
+            assert not isinstance(path, pa.Table), "covis: нужен путь к файлу"
+            zc = np.load(COVIS_DIR / split / (Path(path).name + ".npz"))
+            self.cv = zc["x"] if split == "train" else zc[f"x{max(IST_EVAL_WINDOW, 2)}"]
+            assert len(self.cv) == len(self.item), (path, len(self.cv), len(self.item))
+        self.cvp = None
+        if COVIS_PAIR:
+            zp = np.load(COVIS_PAIR_DIR / split / (Path(path).name + ".npz"))
+            sfx = "" if split == "train" else str(max(IST_EVAL_WINDOW, 2))
+            self.cvp = (zp["ptr" + sfx], zp["ev" + sfx], zp["v" + sfx].astype(np.float32))
+            assert len(self.cvp[0]) == len(self.item) + 1, (path, len(self.cvp[0]), len(self.item))
+        self.rq = None
+        if RND is not None and split == "train":
+            ii = np.searchsorted(RND[0], self.feed_id)
+            assert (RND[0][np.minimum(ii, len(RND[0]) - 1)] == self.feed_id).all(), path
+            self.rq = RND[1][ii]
+        self.dw = None
+        if DW is not None and split == "train":
+            hb, nb, wt = DW
+            hl = np.minimum(np.diff(self.hoff), 256)
+            self.dw = wt[np.digitize(hl, hb) - 1, np.digitize(self.ncand, nb) - 1].astype(np.float32)
+
+    def batches(self, max_tokens, max_bs, shuffle, rng, subset=None):
+        order = np.argsort(self.ncand, kind="stable")
+        if subset is not None:
+            order = order[subset[order]]
+        out, cur, curmax = [], [], 0
+        for f in order:
+            m = max(curmax, self.ncand[f])
+            if cur and (m * (len(cur) + 1) > max_tokens or len(cur) >= max_bs):
+                out.append(np.array(cur))
+                cur, m = [], self.ncand[f]
+            cur.append(f)
+            curmax = m
+        if cur:
+            out.append(np.array(cur))
+        if shuffle:
+            rng.shuffle(out)
+        return out
+
+    def gather_emb(self, idx_flat):
+        e = np.zeros((len(idx_flat), 128), np.int8)
+        ok = idx_flat >= 0
+        if ok.any():
+            e[ok] = self.E[idx_flat[ok]]
+        return e
+
+    def make(self, feeds):
+        b = {}
+        r, c, src, B, M = pad_index(self.coff, feeds, 10 ** 6)
+        b["c_mask"] = np.zeros((B, M), bool)
+        b["c_mask"][r, c] = True
+        b["c_emb"] = np.zeros((B, M, 128), np.int8)
+        b["c_emb"][r, c] = self.gather_emb(self.cemb[src])
+        b["c_missing"] = np.zeros((B, M), np.float32)
+        b["c_missing"][r, c] = (self.cemb[src] < 0)
+        b["c_cat"] = np.zeros((B, M), np.int64)
+        b["c_cat"][r, c] = self.ccat[src].astype(np.int64) + 128
+        b["c_f"] = np.zeros((B, M, len(FEATS)), np.float32)
+        b["c_f"][r, c] = self.cf[src]
+        b["item_id"] = np.zeros((B, M), np.int64)
+        b["item_id"][r, c] = self.item[src]
+        if IDV is not None:
+            b["c_idv"] = np.zeros((B, M), np.int64)
+            b["c_idv"][r, c] = idv_lookup(self.item[src])
+        if ISTAT is not None:
+            # [log1p n_item, log1p y_item, logCTR_item, item встречался, log1p n_user, logCTR_user, окно есть, 0]
+            b["c_ist"] = np.zeros((B, M, NIST), np.float32)
+            vf = self.ist_v[feeds]                     # окно для каждой ленты батча
+            vr = vf[r]                                 # ... для каждого кандидата
+            ids = self.item[src]
+            users = self.user_id[feeds]
+            feat = np.zeros((len(ids), NIST), np.float32)
+            for v in (1, 2, 3):
+                mk = vr == v
+                if mk.any():
+                    n_, y_, l_ = istat_lookup(ISTAT["item"][v], ids[mk])
+                    feat[mk, 0], feat[mk, 1], feat[mk, 2], feat[mk, 3] = np.log1p(n_), np.log1p(y_), l_, n_ > 0
+                    un, _, ul = istat_lookup(ISTAT["user"][v], users[r[mk]])
+                    feat[mk, 4], feat[mk, 5], feat[mk, 6] = np.log1p(un), ul, 1.0
+            b["c_ist"][r, c] = feat
+        if CPOP is not None:
+            b["c_cpop"] = np.zeros((B, M, 3), np.float32)
+            tb_ = self.cp_tbl[feeds][r]
+            ids = self.item[src].astype(np.int64)
+            ch = np.zeros(len(ids), np.float32)
+            cc = np.zeros(len(ids), np.float32)
+            for k in np.unique(tb_):
+                mk = tb_ == k
+                keys, tch, tcc = CPOP["tables"][int(k)]
+                x = ids[mk]
+                j = np.minimum(np.searchsorted(keys, x), len(keys) - 1)
+                hit = keys[j] == x
+                ch[mk] = np.where(hit, tch[j], 0)
+                cc[mk] = np.where(hit, tcc[j], 0)
+            cc = np.maximum(cc - self.cp_self[feeds][r], 0)
+            b["c_cpop"][r, c, 0] = np.log1p(ch)
+            b["c_cpop"][r, c, 1] = np.log1p(cc)
+            b["c_cpop"][r, c, 2] = ch > 0
+        csrc, cr, cc_ = src, r, c            # src, r, c ниже переиспользуются для событий истории
+        if self.cv is not None:
+            b["c_cv"] = np.zeros((B, M, NCV), np.float32)
+            b["c_cv"][r, c] = self.cv[src]
+        if ISTAT2 is not None:
+            b["c_ist2"] = np.zeros((B, M, NIST2 - 1), np.float32)
+            vr = self.ist_v[feeds][r]
+            ids = self.item[src]
+            keys = self.user_id[feeds][r].astype(np.int64) * 128 + self.ccat[src].astype(np.int64)
+            feat = np.zeros((len(ids), NIST2 - 1), np.float32)
+            K = ISTAT2["keys"]
+            j = np.minimum(np.searchsorted(K, keys), len(K) - 1)
+            found = (K[j] == keys) & (keys >= 128)
+            for v in (1, 2, 3):
+                mk = vr == v
+                if not mk.any():
+                    continue
+                h = ISTAT2["hist"][v]
+                ii = ids[mk]
+                okh = (ii >= 0) & (ii < len(h))
+                feat[mk, 0] = np.where(okh, np.log1p(h[np.where(okh, ii, 0)]), 0)
+                un, ul = ISTAT2["ucat"][v]
+                jj, ff = j[mk], found[mk]
+                feat[mk, 1] = np.where(ff, np.log1p(un[jj]), 0)
+                feat[mk, 2] = np.where(ff, ul[jj], 0)
+                feat[mk, 3] = ff & (un[jj] > 0)
+            b["c_ist2"][r, c] = feat
+        if self.pop is not None:
+            b["c_pop"] = np.zeros((B, M, 2), np.float32)
+            b["c_pop"][r, c, 0] = pop_lookup(self.pop[0], self.item[src])
+            b["c_pop"][r, c, 1] = pop_lookup(self.pop[1], self.item[src])
+        if self.target is not None:
+            b["target"] = np.zeros((B, M), np.float32)
+            b["target"][r, c] = self.target[src]
+        if self.pos is not None:
+            b["pos"] = np.zeros((B, M), np.int64)
+            b["pos"][r, c] = np.clip(self.pos[src], 0, 300)
+        r, c, src, B, H = pad_index(self.hoff, feeds, self.hmax)
+        H = max(H, 1)
+        b["h_mask"] = np.zeros((B, H), bool)
+        b["h_mask"][r, c] = True
+        b["h_emb"] = np.zeros((B, H, 128), np.int8)
+        b["h_emb"][r, c] = self.gather_emb(self.hemb[src])
+        b["h_mask"][r, c] &= self.hemb[src] >= 0
+        if IDV is not None:
+            b["h_idv"] = np.zeros((B, H), np.int64)
+            b["h_idv"][r, c] = idv_lookup(self.hitem[src])
+        if self.hitem is not None and ITEMF is not None:
+            # f4, f5 товаров истории (по их показам кандидатами в train) + флаг «известно»
+            hit = self.hitem[src].astype(np.int64)
+            ok = (hit > 0) & (hit < len(ITEMF[0]))
+            j = np.where(ok, hit, 0)
+            kn = ok & ITEMF[2][j]
+            b["h_f"] = np.zeros((B, H, 3), np.float32)
+            b["h_f"][r, c, 0] = np.where(kn, ITEMF[0][j].astype(np.float32), 0)
+            b["h_f"][r, c, 1] = np.where(kn, ITEMF[1][j].astype(np.float32), 0)
+            b["h_f"][r, c, 2] = kn
+        for k, arr, off in [("h_cat", self.hcat, 128), ("h_et", self.het, 0), ("h_src", self.hsrc, 0)]:
+            b[k] = np.zeros((B, H), np.int64)
+            b[k][r, c] = np.clip(arr[src].astype(np.int64) + off, 0, 255 if off else 31)
+        b["user"] = self.user[feeds]
+        b["feed_id"] = self.feed_id[feeds]
+        b["day"] = self.day[feeds].astype(np.float32)
+        if self.dw is not None:
+            b["dw"] = self.dw[feeds]
+        if self.rq is not None:
+            b["rq"] = self.rq[feeds]
+        if self.cvp is not None:
+            H_ = b["h_mask"].shape[1]
+            pm = np.zeros((B, M, H_), np.float32)
+            pt, ev, va = self.cvp
+            ln = pt[csrc + 1] - pt[csrc]
+            tot = int(ln.sum())
+            if tot:
+                idx = np.repeat(pt[csrc], ln) + (np.arange(tot) - np.repeat(np.cumsum(ln) - ln, ln))
+                ee = ev[idx].astype(np.int64)
+                ok = ee < H_
+                pm[np.repeat(cr, ln)[ok], np.repeat(cc_, ln)[ok], ee[ok]] = va[idx[ok]]
+            b["pair_cv"] = pm
+        return b
+
+
+def batch_stream(files, E, hmax, max_tokens, max_bs, shuffle, seed, prefetch=6, skip_files=0, with_file=False,
+                 day_min=-1, day_max=-1):
+    """Генератор батчей; файлы читаются и пакуются в фоновом потоке.
+    skip_files — пропустить первые N файлов (продолжение после обрыва)."""
+    q = queue.Queue(maxsize=prefetch)
+    rng = np.random.default_rng(seed)
+    files = list(files)
+    if shuffle:
+        rng.shuffle(files)
+    frng = [np.random.default_rng(seed * 100003 + i) for i in range(len(files))]
+
+    def worker():
+        try:
+            for i, f in enumerate(files):
+                if i < skip_files:
+                    continue
+                blk = Block(f, E, hmax)
+                sub = (blk.day >= day_min) if day_min >= 0 else None     # только поздние дни (дообучение)
+                if day_max >= 0:                                          # только ранние дни («дальний val»)
+                    sub = (blk.day <= day_max) if sub is None else (sub & (blk.day <= day_max))
+                for feeds in blk.batches(max_tokens, max_bs, shuffle, frng[i], subset=sub):
+                    q.put((blk.make(feeds), i))
+        except Exception as e:  # noqa: BLE001
+            q.put(e)
+        q.put(None)
+
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
+    while True:
+        b = q.get()
+        if b is None:
+            break
+        if isinstance(b, Exception):
+            raise b
+        yield b if with_file else b[0]
+
+
+# =============================================================================== model
+class Ranker(nn.Module):
+    def __init__(self, d=128, layers=2, hist_layers=1, heads=4, dropout=0.1, xf=False, aux=False, nxt=False,
+                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False):
+        super().__init__()
+        self.cpop = cpop
+        self.covis = covis
+        self.idemb_n = idemb_n
+        if idemb_n:   # эмбеддинги id частых товаров: старт с нуля = сеть начинает как без них
+            self.idemb = nn.Embedding(idemb_n, IDEMB_DIM, padding_idx=0)
+            nn.init.zeros_(self.idemb.weight)
+            self.idproj_c = nn.Linear(IDEMB_DIM, d)
+            self.idproj_h = nn.Linear(IDEMB_DIM, d)
+        self.istat2 = istat2
+        self.hf = hf
+        self.fcat = fcat
+        self.d = d
+        self.xf = xf
+        self.xf_mode = xf_mode
+        self.istat = istat
+        self.catf = catf
+        self.bias_mlp = bias_mlp
+        self.aux = aux
+        self.nxt = nxt
+        self.nxt_loss = None
+        self.item = nn.Linear(128, d)
+        self.cat = nn.Embedding(256, d)
+        self.et = nn.Embedding(32, d)
+        self.src = nn.Embedding(32, d)
+        self.rec = nn.Embedding(257, d)
+        self.user = nn.Linear(128, d)
+        nx = {"both": 3 + len(FEATS), "pop": 3, "fz": len(FEATS)}[xf_mode] if xf else 0
+        nx += (NIST + 2) if istat else 0
+        nx += 4 if catf else 0
+        nx += NIST2 if istat2 else 0
+        nx += NHF if hf else 0
+        nx += NCPOP if cpop else 0
+        nx += (NCV + 2) if covis else 0
+        self.cnum = nn.Sequential(nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, d), nn.GELU(), nn.Linear(d, d))
+        self.user_type = nn.Parameter(torch.zeros(d))
+        enc = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
+        self.hist_enc = nn.TransformerEncoder(enc, hist_layers, norm=nn.LayerNorm(d) if hist_norm else None, enable_nested_tensor=False)
+        dec = nn.TransformerDecoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
+        self.dec = nn.TransformerDecoder(dec, layers)
+        self.norm = nn.LayerNorm(d)
+        self.arch = arch
+        self.pair_hist = pair_hist
+        self.pair_topk = pair_topk
+        self.pair_last = pair_last
+        self.pair_cv = pair_cv
+        self.pair_stages = pair_stages
+        self.pair_heads = pair_heads
+        self.pair_sel = pair_sel
+        self.pair_jit = pair_jit       # обучение: число отбираемых событий случайно на каждом батче (k/2..2k), инференс — как задано
+        self.sel_loss = None
+        if arch in ("pair", "hybrid") and pair_sel == "learn":
+            # обучаемая мера «это событие говорит о кандидате»: cos(A c, A h) + бонус за категорию; старт с сырого cos (A = I).
+            # Учится только своей вспомогательной потерей (ранкер «мягкий максимум сходства»), отбор по ней недифференцируем.
+            self.sel_A = nn.Parameter(torch.eye(128))
+            self.sel_cw = nn.Parameter(torch.zeros(()))
+            self.sel_lt = nn.Parameter(torch.tensor(math.log(0.05)))
+            self.sel_scale = nn.Parameter(torch.tensor(20.0))
+        if arch in ("pair", "hybrid"):   # вторая архитектура: явные парные взаимодействия кандидат x событие истории (target attention), без трансформера по истории
+            p, q = 48, 32
+            qh = 24                 # при нескольких головах: размер вектора одной головы
+            gout = 1 + q if pair_heads == 1 else pair_heads * (1 + qh)
+            zdim = 2 * q if pair_heads == 1 else pair_heads * qh
+            self.pair_qh = qh
+            self.pair_c = nn.Linear(d, p)
+            self.pair_h = nn.Linear(d, p)
+            # вход пары: c, h, c*h, явные сходства. Только c*h не даёт сети важность события самого по себе (тип, давность)
+            self.pair_g = nn.Sequential(nn.Linear(3 * p + 4 + (2 if pair_cv else 0), 128), nn.GELU(), nn.Dropout(dropout), nn.Linear(128, gout))
+            self.pair_user = nn.Linear(128, d)
+            self.pair_out = nn.Sequential(nn.Linear(d + d + zdim + 1, 2 * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(2 * d, d))
+            ctx = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
+            self.pair_ctx = nn.TransformerEncoder(ctx, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
+            if arch == "hybrid":   # гибрид: трансформер и парное внимание в одной сети, смешение их представлений кандидата
+                self.hyb_mix = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, d))
+            if pair_stages > 1:   # второй проход: кандидат, уточнённый первым проходом и соседями по ленте, заново смотрит на те же события
+                self.pair2_c = nn.Linear(d, p)
+                self.pair2_hp = nn.Linear(p, p)      # проекции событий считаются один раз (pair_h), второй проход переводит их в своё пространство
+                self.pair2_g = nn.Sequential(nn.Linear(3 * p + 4 + (2 if pair_cv else 0), 128), nn.GELU(), nn.Dropout(dropout), nn.Linear(128, gout))
+                self.pair2_out = nn.Sequential(nn.Linear(d + d + zdim + 1, 2 * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(2 * d, d))
+                ctx2 = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
+                self.pair2_ctx = nn.TransformerEncoder(ctx2, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
+        self.head = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
+        if nxt:   # самообучение: по истории без последнего события предсказать это событие (InfoNCE)
+            self.nxt_q = nn.Linear(d, d)
+            self.nxt_k = nn.Linear(d, d)
+        if aux:   # вспомогательная голова: порядок боевого ранкера (дистилляция pos)
+            self.head_prod = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
+        self.pos_bias = nn.Embedding(301, 1)
+        nn.init.zeros_(self.pos_bias.weight)
+        if fcat:   # свой «наклон» по каждому f (z-score в ленте) для каждой категории: «в мебели ближе = лучше»
+            self.fcat_w = nn.Embedding(256, len(FEATS) * d)
+            nn.init.zeros_(self.fcat_w.weight)
+        if hf:   # f4/f5 событий истории -> добавка к токену истории
+            self.hf_proj = nn.Linear(3, d)
+            nn.init.zeros_(self.hf_proj.weight)
+            nn.init.zeros_(self.hf_proj.bias)
+        if bias_mlp:   # сдвиг зависит не только от позиции: длина ленты, длина истории, относительная позиция
+            self.bias_net = nn.Sequential(nn.Linear(4, 32), nn.GELU(), nn.Linear(32, 1))
+            nn.init.zeros_(self.bias_net[2].weight)
+            nn.init.zeros_(self.bias_net[2].bias)
+
+    @staticmethod
+    def sims(cn, un, hn, hmask):
+        """Явные сходства кандидата с пользователем и историей: [B, M, NSIM]."""
+        s_user = (cn * un[:, None, :]).sum(-1)
+        S = torch.einsum("bmd,bhd->bmh", cn, hn)
+        neg = torch.finfo(S.dtype).min
+        Sm = S.masked_fill(~hmask[:, None, :], neg)
+        has = hmask.any(1)[:, None]
+        s_max = torch.where(has, Sm.max(-1).values, torch.full_like(s_user, -1))
+        k20 = min(20, Sm.shape[-1])
+        h20 = hmask[:, :k20].any(1)[:, None]
+        s_max20 = torch.where(h20, Sm[:, :, :k20].max(-1).values, torch.full_like(s_user, -1))
+        k5 = min(5, Sm.shape[-1])
+        top5 = Sm.topk(k5, dim=-1).values
+        top5 = torch.where(top5 > neg / 2, top5, torch.full_like(top5, -1)).mean(-1)
+        hm = (hn * hmask[..., None]).sum(1) / hmask.sum(1, keepdim=True).clamp(min=1)
+        s_mean = (cn * F.normalize(hm, dim=-1)[:, None, :]).sum(-1)
+        cnt = (Sm > 0.8).sum(-1).float().log1p()
+        return torch.stack([s_user, s_max, s_max20, top5, s_mean, cnt], -1)
+
+    def _pair_forward(self, b, cn, hn, un, cand, hist, c_mask, h_mask):
+        """Для каждой пары (кандидат, событие) MLP считает вес внимания и вектор; пулинг по истории — внимание двух температур и счётчик совпадений."""
+        S = torch.einsum("bmd,bhd->bmh", cn.float(), hn.float())
+        same = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]).float()
+        cvp = b["pair_cv"].float() if self.pair_cv else None
+        if self.pair_hist:                    # контекст истории: событие видит соседние события (иначе пары независимы)
+            utok = (self.user(un) + self.user_type)[:, None, :]
+            mm = torch.cat([torch.ones(hist.shape[0], 1, dtype=torch.bool, device=hist.device), h_mask], 1)
+            hist = self.hist_enc(torch.cat([utok, hist], 1), src_key_padding_mask=~mm)[:, 1:]
+        hp = self.pair_h(hist)
+        hm = h_mask[:, None, :]
+        self.sel_loss = None
+        Sl = None
+        if self.pair_sel == "learn":
+            with torch.autocast(device_type=cn.device.type, enabled=False):
+                cl = F.normalize(cn.float() @ self.sel_A, dim=-1)
+                hl = F.normalize(hn.float() @ self.sel_A, dim=-1)
+                Sl = torch.einsum("bmd,bhd->bmh", cl, hl) + self.sel_cw * same
+                if self.training and "target" in b:
+                    has = h_mask.any(1)[:, None]
+                    tau = self.sel_lt.exp()
+                    r = torch.where(has, tau * torch.logsumexp(Sl.masked_fill(~hm, -1e4) / tau, -1), torch.zeros((), device=Sl.device))
+                    r = (r * self.sel_scale).masked_fill(~c_mask, -1e4)
+                    y = b["target"].float() * c_mask.float()
+                    ok = y.sum(1) > 0
+                    if ok.any():
+                        lp = r - torch.logsumexp(r, 1, keepdim=True)
+                        self.sel_loss = -((lp * y).sum(1)[ok] / y.sum(1)[ok]).mean()
+        ktop, klast = self.pair_topk, self.pair_last
+        if self.training and self.pair_jit and ktop > 0:
+            ktop = int(torch.randint(max(1, ktop // 2), 2 * ktop + 1, ()).item())
+            klast = int(torch.randint(max(0, klast // 2), 2 * klast + 1, ()).item())
+        if ktop > 0 and hist.shape[1] > ktop + klast:
+            # жёсткий отбор (как SIM): события, ближайшие к кандидату по cos, плюс всегда последние — внимание считаем только по ним
+            bb, mm_, hh = S.shape
+            if self.pair_sel == "learn":
+                # отбор по обученной мере; связанные covis события — в первую очередь, как в отборе по cos
+                ks = (Sl.detach() + ((cvp > 0).float() if cvp is not None else 0.0)).masked_fill(~hm, -2.0).clone()
+            elif self.pair_sel == "cat":
+                # отбор как в SIM (hard search по категории): события той же категории, что кандидат, от свежих к старым; затем остальные по свежести
+                rec = 1.0 - torch.arange(hh, device=S.device, dtype=S.dtype)[None, None, :] / hh
+                ks = (2.0 * same + rec).masked_fill(~hm, -2.0).clone()
+            else:
+                ks = (S + (cvp > 0).float()).masked_fill(~hm, -2.0).clone() if cvp is not None else S.masked_fill(~hm, -2.0).clone()   # связанные covis события — в первую очередь
+            ks[:, :, :klast] = -3.0                 # последние события берём отдельно, без дублей
+            top = ks.topk(ktop, -1).indices
+            last = torch.arange(klast, device=S.device)[None, None, :].expand(bb, mm_, -1)
+            idx = torch.cat([last, top], -1)
+            S = S.gather(-1, idx)
+            same = same.gather(-1, idx)
+            cvp = cvp.gather(-1, idx) if cvp is not None else None
+            hm = hm.expand(-1, mm_, -1).gather(-1, idx)
+            hp = hp[torch.arange(bb, device=S.device)[:, None, None], idx]
+        else:
+            hp = hp[:, None, :, :].expand(-1, cand.shape[1], -1, -1)
+        fs = [S, torch.exp(-((S - 0.9) / 0.05) ** 2), torch.exp(-((S - 0.75) / 0.1) ** 2), same]
+        if cvp is not None:
+            fs += [cvp / 8.0, (cvp > 0).float()]
+        ext = torch.stack(fs, -1).to(cand.dtype)
+        hsel = hp
+        u = self.pair_user(un)[:, None, :].expand(-1, cand.shape[1], -1)
+
+        def stage(cin, fc, fh, fg, fout, fctx):
+            """Один проход: для каждой пары вес внимания и вектор; пулинг двумя температурами и счётчик совпадений."""
+            hv = fh(hsel) if fh is not None else hsel
+            cpe = fc(cin)[:, :, None, :].expand(-1, -1, hv.shape[2], -1)
+            out = fg(torch.cat([cpe, hv, cpe * hv, ext], -1))
+            nh = self.pair_heads
+            if nh == 1:
+                a = out[..., 0].float()
+                v = out[..., 1:].float()
+                al = a.masked_fill(~hm, -1e4)
+                z1 = (torch.softmax(al, -1)[..., None] * v).sum(2)
+                z2 = (torch.softmax(al * 3.0, -1)[..., None] * v).sum(2)
+                zs = torch.cat([z1, z2], -1)
+            else:                                    # несколько независимых голов: каждая выбирает свой аспект истории
+                a = out[..., :nh].float()
+                v = out[..., nh:].float().view(*out.shape[:-1], nh, self.pair_qh)
+                al = a.masked_fill(~hm[..., None], -1e4)
+                zs = (torch.softmax(al, 2)[..., None] * v).sum(2).flatten(-2)
+                a = a[..., 0]
+            cnt = (torch.sigmoid(a) * hm.float()).sum(-1, keepdim=True).log1p()
+            x = fout(torch.cat([cin, u.to(cin.dtype), zs.to(cin.dtype), cnt.to(cin.dtype)], -1))
+            return fctx(x, src_key_padding_mask=~c_mask)
+
+        x = stage(cand, self.pair_c, None, self.pair_g, self.pair_out, self.pair_ctx)
+        if self.pair_stages > 1:
+            x = x + stage(x, self.pair2_c, self.pair2_hp, self.pair2_g, self.pair2_out, self.pair2_ctx)
+        return x
+
+    def forward(self, b, both=False):
+        c_mask, h_mask = b["c_mask"], b["h_mask"]
+        cn = F.normalize(b["c_emb"].float(), dim=-1)
+        hn = F.normalize(b["h_emb"].float(), dim=-1)
+        un = F.normalize(b["user"].float(), dim=-1)
+        sim = self.sims(cn, un, hn, h_mask)
+        B, M = c_mask.shape
+        H = h_mask.shape[1]
+        n_c = c_mask.sum(1, keepdim=True).float()
+        n_h = h_mask.sum(1, keepdim=True).float()
+        ctx = torch.stack([n_c.log1p().expand(B, M), n_h.log1p().expand(B, M)], -1) / 6
+        num = torch.cat([b["c_f"], b["c_missing"][..., None], sim, ctx], -1)
+        if self.hf:
+            # насколько кандидат по f4/f5 (свойства товара) похож на то, что человек обычно смотрит
+            hfv = b["h_f"].float()
+            kn = hfv[..., 2] * h_mask.float()                                   # [B, H]
+            k10 = kn.clone()
+            k10[:, 10:] = 0
+            mu = (hfv[..., :2] * kn[..., None]).sum(1) / kn.sum(1, keepdim=True).clamp(min=1)     # [B, 2]
+            mu10 = (hfv[..., :2] * k10[..., None]).sum(1) / k10.sum(1, keepdim=True).clamp(min=1)
+            cf45 = b["c_f"][..., 3:5].float()                                    # f4, f5 кандидатов
+            has = (kn.sum(1) > 0).float()[:, None, None]
+            has10 = (k10.sum(1) > 0).float()[:, None, None]
+            frac = (kn.sum(1, keepdim=True) / n_h.clamp(min=1)).expand(B, M)
+            hfx = torch.cat([(cf45 - mu[:, None, :]).abs() * has, (cf45 - mu10[:, None, :]).abs() * has10,
+                             frac[..., None]], -1)
+            num = torch.cat([num, hfx], -1)
+        if self.cpop:
+            # популярность в своём периоде (чужие ленты опорной выборки) + z-score в ленте
+            cp = b["c_cpop"].float()
+            w = c_mask[..., None].float()
+            raw = cp[..., :2]
+            mu = (raw * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zc = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            num = torch.cat([num, cp, zc], -1)
+        if self.covis:
+            # совместная встречаемость кандидата с историей (16_covis.py) + z-score cv30/cv256 в ленте
+            cvf = b["c_cv"].float()
+            w = c_mask[..., None].float()
+            raw = cvf[..., :2]
+            mu = (raw * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zc = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            num = torch.cat([num, cvf, zc], -1)
+        if self.istat2:
+            # популярность в историях train (прошлое) + CTR пользователя в категории кандидата (прошлое)
+            i2 = b["c_ist2"].float()
+            w = c_mask[..., None].float()
+            raw = i2[..., :1]
+            mu = (raw * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zh = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            num = torch.cat([num, i2, zh], -1)
+        if self.catf:
+            # явные «категорийные» признаки: доля категории кандидата в истории, в последних 10 событиях,
+            # среди кликов из ленты (event_type 1, source 1), доля категории в самой ленте
+            same = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]) & h_mask[:, None, :]
+            share_h = same.sum(-1).float() / n_h.clamp(min=1)
+            last10 = same[:, :, :10].any(-1).float()
+            clk = ((b["h_et"] == 1) & (b["h_src"] == 1))[:, None, :]
+            in_clk = (same & clk).any(-1).float()
+            samef = (b["c_cat"][:, :, None] == b["c_cat"][:, None, :]) & c_mask[:, None, :]
+            share_f = samef.sum(-1).float() / n_c
+            num = torch.cat([num, torch.stack([share_h, last10, in_clk, share_f], -1)], -1)
+        if self.istat:
+            # статистики train из прошлого (10_itemstats.py) + z-score в ленте для log n и logCTR товара
+            ist = b["c_ist"].float()
+            w = c_mask[..., None].float()
+            raw = ist[..., [0, 2]]
+            mu = (raw * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zi = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            num = torch.cat([num, ist, zi], -1)
+        if self.xf:
+            # z-score внутри ленты: популярность (кандидаты, истории своей части датасета) и f1..f5
+            raw = {"both": lambda: torch.cat([b["c_pop"], b["c_f"]], -1), "pop": lambda: b["c_pop"],
+                   "fz": lambda: b["c_f"]}[self.xf_mode]().float()
+            w = c_mask[..., None].float()
+            mu = (raw * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zf = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            seen = (b["c_pop"][..., 1:2] > -0.6).float() if "c_pop" in b else None   # встречался в историях
+            num = torch.cat([num, zf] + ([seen] if self.xf_mode != "fz" else []), -1)
+        cand = self.item(cn) + self.cat(b["c_cat"]) + self.cnum(num)
+        if self.fcat:
+            fr = b["c_f"].float()
+            wm = c_mask[..., None].float()
+            fmu = (fr * wm).sum(1, keepdim=True) / n_c[..., None]
+            fsd = (((fr - fmu) ** 2) * wm).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            fz = ((fr - fmu) / (fsd + 1e-3)).clamp(-5, 5) * wm                           # [B, M, 5]
+            W = self.fcat_w(b["c_cat"]).view(B, M, len(FEATS), self.d)                    # [B, M, 5, d]
+            cand = cand + (fz[..., None] * W).sum(2)
+        if self.idemb_n:
+            cand = cand + self.idproj_c(self.idemb(b["c_idv"]))
+        rec = torch.arange(H, device=hn.device).clamp(max=256)[None, :]
+        hist = self.item(hn) + self.cat(b["h_cat"]) + self.et(b["h_et"]) + self.src(b["h_src"]) + self.rec(rec)
+        if self.hf:
+            hist = hist + self.hf_proj(b["h_f"].float())
+        if self.idemb_n:
+            hist = hist + self.idproj_h(self.idemb(b["h_idv"]))
+        if self.arch == "pair":
+            self.nxt_loss = None
+            x = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask)
+        elif self.arch == "hybrid":
+            self.nxt_loss = None
+            xp = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask)
+            utok = (self.user(un) + self.user_type)[:, None, :]
+            mem = torch.cat([utok, hist], 1)
+            mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_mask], 1)
+            mem = self.hist_enc(mem, src_key_padding_mask=~mmask)
+            xt = self.dec(cand, mem, tgt_key_padding_mask=~c_mask, memory_key_padding_mask=~mmask)
+            x = xt + xp + self.hyb_mix(torch.cat([xt, xp], -1))
+        else:
+            utok = (self.user(un) + self.user_type)[:, None, :]
+            mem = torch.cat([utok, hist], 1)
+            mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_mask], 1)
+            mem = self.hist_enc(mem, src_key_padding_mask=~mmask)
+            self.nxt_loss = self._next_event_loss(hn, b, utok) if (self.nxt and self.training and H > 1) else None
+            x = self.dec(cand, mem, tgt_key_padding_mask=~c_mask, memory_key_padding_mask=~mmask)
+        x = self.norm(x)
+        # голова в fp32: в bf16 у скора 8 бит мантиссы -> много ничьих в ленте (метрика их штрафует)
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            z = torch.cat([x.float(), sim.float()], -1)
+            rel = self.head(z).squeeze(-1)
+            if both:
+                return rel, (self.head_prod(z).squeeze(-1) if self.aux else None)
+        return rel
+
+    def _next_event_loss(self, hn, b, utok):
+        """История без самого свежего события (индекс 0) -> вектор пользователя -> угадать событие 0 среди событий 0
+        других лент батча. Позиции давности сдвинуты: самое свежее из оставшихся получает 0."""
+        h_mask = b["h_mask"]
+        Hs = hn.shape[1] - 1
+        rec = torch.arange(Hs, device=hn.device).clamp(max=256)[None, :]
+        hs = (self.item(hn[:, 1:]) + self.cat(b["h_cat"][:, 1:]) + self.et(b["h_et"][:, 1:])
+              + self.src(b["h_src"][:, 1:]) + self.rec(rec))
+        ms = h_mask[:, 1:]
+        B = hn.shape[0]
+        mm = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), ms], 1)
+        u = self.hist_enc(torch.cat([utok, hs], 1), src_key_padding_mask=~mm)[:, 0]
+        ok = h_mask[:, 0] & ms.any(1)
+        if ok.sum() < 2:
+            return None
+        with torch.autocast(device_type=hn.device.type, enabled=False):
+            q = F.normalize(self.nxt_q(u[ok].float()), dim=-1)
+            k = F.normalize(self.nxt_k((self.item(hn[ok, 0]) + self.cat(b["h_cat"][ok, 0])).float()), dim=-1)
+            logits = q @ k.T / 0.07
+            return F.cross_entropy(logits, torch.arange(len(q), device=q.device))
+
+    def bias(self, pos, b=None):
+        out = self.pos_bias(pos).squeeze(-1)
+        if self.bias_mlp and b is not None:
+            n_c = b["c_mask"].sum(1, keepdim=True).float().expand_as(out)
+            n_h = b["h_mask"].sum(1, keepdim=True).float().expand_as(out)
+            p = pos.float()
+            x = torch.stack([p.log1p() / 6, n_c.log1p() / 6, n_h.log1p() / 6, p / n_c.clamp(min=1)], -1)
+            with torch.autocast(device_type=pos.device.type, enabled=False):
+                out = out.float() + self.bias_net(x.float()).squeeze(-1)
+        return out
+
+
+def to_dev(b, dev):
+    out = {}
+    for k, v in b.items():
+        if k in ("feed_id", "item_id"):
+            continue
+        out[k] = torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True)
+    return out
+
+
+def loss_fn(logit, y, mask, kind, w=None):
+    """w — вес ленты (например, по давности: свежие дни важнее); None = все ленты равны."""
+    logit = logit.float().masked_fill(~mask, -1e4)
+    ypos = y * mask
+    has = ypos.sum(1) > 0
+    losses = []
+    if kind in ("listwise", "both"):
+        lp = F.log_softmax(logit, 1)
+        lw = -(lp * ypos).sum(1) / ypos.sum(1).clamp(min=1)
+        if w is None:
+            losses.append(lw[has].mean() if has.any() else lw.sum() * 0)
+        else:
+            ww = w.float() * has.float()
+            losses.append((lw * ww).sum() / ww.sum().clamp(min=1e-6))
+    if kind == "excl":                # каждый позитив против негативов ленты: другие позитивы не мешают друг другу
+        lneg = torch.logsumexp(logit.masked_fill(~(mask & (y == 0)), -1e4), 1, keepdim=True)
+        lw = ((torch.logaddexp(logit, lneg.expand_as(logit)) - logit) * ypos).sum(1) / ypos.sum(1).clamp(min=1)
+        if w is None:
+            losses.append(lw[has].mean() if has.any() else lw.sum() * 0)
+        else:
+            ww = w.float() * has.float()
+            losses.append((lw * ww).sum() / ww.sum().clamp(min=1e-6))
+    if kind in ("bce", "both"):
+        bce = F.binary_cross_entropy_with_logits(logit, y, reduction="none")
+        losses.append((bce * mask).sum() / mask.sum())
+    return sum(losses)
+
+
+def prod_loss(prod, pos, mask, tau=10.0, w=None):
+    """ListNet: целевое распределение ~ exp(-ранг позиции в ленте / tau) — боевой ранкер ставит наверх."""
+    p = pos.float().masked_fill(~mask, 1e6)
+    rank = p.argsort(1).argsort(1).float()
+    tgt = torch.softmax((-rank / tau).masked_fill(~mask, -1e4), 1)
+    lp = F.log_softmax(prod.float().masked_fill(~mask, -1e4), 1)
+    l = -(tgt * lp).sum(1)
+    if w is None:
+        return l.mean()
+    return (l * w.float()).sum() / w.float().sum().clamp(min=1e-6)
+
+
+@torch.no_grad()
+def predict_split(model, files, E, args, dev):
+    model.eval()
+    feeds, items, scores, targets, prods = [], [], [], [], []
+    amp = dev.type == "cuda" and args.amp
+    for b in batch_stream(files, E, args.hmax, args.eval_tokens, args.max_bs, False, 0):
+        tb = to_dev(b, dev)
+        with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
+            rel, prod = model(tb, both=True)
+        rel = rel.float().cpu().numpy()
+        if prod is not None:
+            prods.append(prod.float().cpu().numpy()[b["c_mask"]])
+        m = b["c_mask"]
+        feeds.append(np.repeat(b["feed_id"], m.sum(1)))
+        items.append(b["item_id"][m])
+        scores.append(rel[m])
+        if "target" in b:
+            targets.append(b["target"][m])
+    model.train()
+    res = {"feed_id": np.concatenate(feeds), "item_id": np.concatenate(items), "score": np.concatenate(scores)}
+    if prods:
+        res["prod"] = np.concatenate(prods)
+    if targets:
+        res["target"] = np.concatenate(targets)
+    return res
+
+
+def build_model(cfg):
+    return Ranker(cfg["d"], cfg["layers"], cfg["hist_layers"], cfg["heads"], cfg["dropout"], cfg.get("xf", False),
+                  cfg.get("aux_pos", 0) > 0, cfg.get("aux_next", 0) > 0, cfg.get("xf_mode", "both"),
+                  cfg.get("istat", False), cfg.get("catf", False), cfg.get("bias_mlp", False), cfg.get("istat2", False),
+                  cfg.get("hf", False), cfg.get("fcat", False), cfg.get("idemb_n", 0) if cfg.get("idemb", False) else 0,
+                  cfg.get("cpop", False), cfg.get("covis", False), cfg.get("act", "relu"), cfg.get("hist_norm", False), cfg.get("arch", "trans"), cfg.get("pair_hist", False), cfg.get("pair_topk", 0), cfg.get("pair_last", 0), cfg.get("pair_cv", False), cfg.get("pair_stages", 1), cfg.get("pair_heads", 1), cfg.get("pair_sel", "cos"), cfg.get("pair_jit", False))
+
+
+def need_pop(cfg, data, splits):
+    if cfg.get("istat", False):
+        load_istat()
+    if cfg.get("istat2", False):
+        load_istat2()
+    if cfg.get("hf", False):
+        load_itemf()
+    if cfg.get("idemb", False):
+        load_idv()
+    if cfg.get("cpop", False):
+        load_cpop()
+    if cfg.get("covis", False):
+        load_covis()
+    if cfg.get("dw", False):
+        load_dw()
+    if cfg.get("rnd_w", 1.0) != 1.0:
+        load_rnd()
+    if cfg.get("pair_cv", False):
+        load_covis_pair()
+    if cfg.get("xf", False) and cfg.get("xf_mode", "both") != "fz":
+        for s in splits:
+            load_pop(data, s)
+
+
+# =============================================================================== commands
+def cmd_train(args, data, dev):
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit"]}
+    cfg["day_max"] = args.day_max
+    cfg["ist_eval_window"] = args.ist_eval_window
+    set_ist_eval_window(args.ist_eval_window)
+    cfg["ist_lag"] = bool(args.ist_lag)
+    set_ist_lag(args.ist_lag)
+    need_pop(cfg, data, ["train", "val", "test"])
+    if cfg["idemb"]:
+        cfg["idemb_n"] = len(IDV) + 1
+    (out / "config.json").write_text(json.dumps(cfg, indent=2))
+    torch.manual_seed(args.seed)
+    model = build_model(cfg).to(dev)
+    log(f"параметров: {sum(p.numel() for p in model.parameters()):,}; устройство {dev}")
+    if args.init_from is not None and (args.restart or not (out / "last.pt").exists()):
+        # дообучение на train: старт с весов готового запуска (флаги модели должны совпадать)
+        _, isd, info = load_ckpt(args.init_from, args.init_from_ckpt)
+        model.load_state_dict(isd)
+        log(f"старт с весов {args.init_from} ({info})")
+    E_tr = load_embeddings(data, "train", args.emb_ram)
+    E_va = load_embeddings(data, "val", True)
+    tr_files = parts(data, "train")[args.train_offset::args.train_every]
+    if args.exclude_dir:
+        # для стекинга: не учиться на файлах, для которых построены признаки бустинга (их скор будет out-of-fold)
+        ex = {p.name for p in Path(args.exclude_dir).glob("*.parquet")}
+        tr_files = [f for f in tr_files if f.name not in ex]
+        log(f"исключено файлов train (для OOF): {len(ex)}; учимся на {len(tr_files)}")
+    va_files = parts(data, "val")
+    feeds_per_file = 6150
+    steps_est = int(args.epochs * len(tr_files) * feeds_per_file * 90 / args.max_tokens * 1.15)
+    if args.day_min >= 0:
+        ts0 = pq.read_table(tr_files[0], columns=["timestamp"]).column("timestamp").to_numpy().astype(np.int64)
+        frac = float((((ts0 + 3 * 3600) // 86400 - 20702) >= args.day_min).mean())
+        steps_est = max(1, int(steps_est * frac))
+        log(f"только дни >= {args.day_min}: доля лент {frac:.3f}, шагов ~{steps_est}")
+    if args.day_max >= 0:
+        ts0 = pq.read_table(tr_files[0], columns=["timestamp"]).column("timestamp").to_numpy().astype(np.int64)
+        frac = float((((ts0 + 3 * 3600) // 86400 - 20702) <= args.day_max).mean())
+        steps_est = max(1, int(steps_est * frac))
+        log(f"только дни <= {args.day_max}: доля лент {frac:.3f}, шагов ~{steps_est}")
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: min(1.0, (s + 1) / args.warmup) * max(0.05, 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps_est)))))
+    amp = dev.type == "cuda" and args.amp
+    best, step, bad, ep0, files_done = -1.0, 0, 0, 0, 0
+    hist = []
+    # EMA весов: оценка и предсказание по скользящему среднему (обычно стабильнее и чуть точнее)
+    ema = None
+    if args.ema > 0:
+        import copy
+        ema = copy.deepcopy(model).eval()
+        for p_ in ema.parameters():
+            p_.requires_grad_(False)
+    # ---- продолжение после обрыва (свет, перезагрузка): last.pt сохраняется каждые --ckpt-min минут
+    last = out / "last.pt"
+    if last.exists() and not args.restart:
+        ck = torch.load(last, map_location="cpu", weights_only=False)
+        model.load_state_dict(ck["state_dict"])
+        if ema is not None:
+            ema.load_state_dict(ck.get("ema") or ck["state_dict"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        best, step, bad, ep0, files_done, hist = ck["best"], ck["step"], ck["bad"], ck["epoch"], ck["files_done"], ck["hist"]
+        log(f"ПРОДОЛЖАЮ с эпохи {ep0}, файл {files_done}/{len(tr_files)}, шаг {step}, лучший val {best:.5f}")
+    run_loss, run_n, t_last, t_ckpt = 0.0, 0, time.time(), time.time()
+
+    def save_last(ep, fdone):
+        tmp = out / "last.tmp"
+        torch.save({"state_dict": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "best": best, "step": step, "bad": bad, "epoch": ep, "files_done": fdone, "hist": hist,
+                    "ema": None if ema is None else ema.state_dict()}, tmp)
+        os.replace(tmp, last)
+
+    def evaluate():
+        nonlocal best, bad
+        em = model if ema is None else ema
+        p = predict_split(em, va_files, E_va, args, dev)
+        if ema is not None:
+            ema.eval()                       # predict_split переключает в train()
+        score = ndcg(p["feed_id"], p["score"], p["target"])
+        hist.append({"step": step, "val_ndcg": score})
+        msg = f"step {step}: val NDCG = {score:.5f}"
+        if score > best:
+            best, bad = score, 0
+            tmp = out / "model.tmp"
+            torch.save({"state_dict": em.state_dict(), "cfg": cfg, "step": step, "val_ndcg": score}, tmp)
+            os.replace(tmp, out / "model.pt")
+            msg += "  (лучший, сохранён)"
+        else:
+            bad += 1
+        log(msg)
+        (out / "history.json").write_text(json.dumps(hist, indent=2))
+
+    stop = False
+    for ep in range(ep0, args.epochs):
+        skip = files_done if ep == ep0 else 0
+        cur_file = skip
+        for b, fi in batch_stream(tr_files, E_tr, args.hmax, args.max_tokens, args.max_bs, True, args.seed + ep,
+                                  skip_files=skip, with_file=True, day_min=args.day_min, day_max=args.day_max):
+            if fi != cur_file:                 # файл fi-1 полностью пройден
+                cur_file = fi
+                if time.time() - t_ckpt >= args.ckpt_min * 60:
+                    save_last(ep, fi)
+                    t_ckpt = time.time()
+                    log(f"чекпойнт для продолжения: эпоха {ep}, файл {fi}/{len(tr_files)}")
+            tb = to_dev(b, dev)
+            with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
+                rel, prod = model(tb, both=True)
+                logit = rel + model.bias(tb["pos"], tb) if args.debias else rel
+            fw = torch.exp((tb["day"] - 14.0) / args.recency_tau) if args.recency_tau > 0 else None
+            if "dw" in tb:                    # веса лент под распределение test (--dw)
+                fw = tb["dw"] if fw is None else fw * tb["dw"]
+            pw = fw
+            if "rq" in tb:                    # случайные ленты (как val/test) важнее; в них порядок не несёт сигнала ранкера
+                rw = 1.0 + (args.rnd_w - 1.0) * tb["rq"]
+                pw = (1.0 - tb["rq"]) if fw is None else fw * (1.0 - tb["rq"])
+                fw = rw if fw is None else fw * rw
+            lmask = tb["c_mask"]
+            if args.exposed:                  # негативы только выше последнего клика: ниже него показ не гарантирован
+                lastp = (tb["pos"].float() * tb["target"].float() * lmask.float()).max(1, keepdim=True).values
+                lmask = lmask & (tb["pos"].float() <= lastp)
+            loss = loss_fn(logit, tb["target"], lmask, args.loss, fw)
+            if prod is not None:
+                loss = loss + args.aux_pos * prod_loss(prod, tb["pos"], tb["c_mask"], args.aux_tau, pw)
+            if model.nxt_loss is not None:
+                loss = loss + args.aux_next * model.nxt_loss
+            if getattr(model, "sel_loss", None) is not None:
+                loss = loss + args.pair_sel_w * model.sel_loss
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            sched.step()
+            if ema is not None:
+                with torch.no_grad():
+                    dcy = min(args.ema, (1 + step) / (10 + step))
+                    for pe, pm in zip(ema.parameters(), model.parameters()):
+                        pe.mul_(dcy).add_(pm.detach(), alpha=1 - dcy)
+                    for be, bm in zip(ema.buffers(), model.buffers()):
+                        be.copy_(bm)
+            step += 1
+            run_loss += loss.item()
+            run_n += 1
+            if step % args.log_every == 0 or time.time() - t_last > args.heartbeat:
+                el = time.time() - T0
+                log(f"эп {ep + 1}/{args.epochs} файл {fi + 1}/{len(tr_files)} шаг {step}/{steps_est}~ "
+                    f"loss {run_loss / max(run_n, 1):.4f} lr {sched.get_last_lr()[0]:.2e} "
+                    f"{run_n / max(time.time() - t_last, 1e-9):.1f} it/s")
+                run_loss, run_n, t_last = 0.0, 0, time.time()
+            if step % args.eval_every == 0:
+                evaluate()
+                if args.patience and bad >= args.patience:
+                    stop = True
+                    break
+        if stop:
+            log("early stopping")
+            break
+        files_done = 0
+        save_last(ep + 1, 0)
+    evaluate()
+    save_last(args.epochs, 0)
+    log(f"лучший val NDCG = {best:.5f}")
+    if args.debias:
+        pb = model.pos_bias.weight.detach().cpu().numpy().ravel()
+        log("выученный позиционный сдвиг (pos 0,1,2,5,10,20,50,100,200): " +
+            " ".join(f"{pb[i]:+.2f}" for i in [0, 1, 2, 5, 10, 20, 50, 100, 200]))
+    if args.exclude_dir:
+        predict_oof_train(args, data, dev, E_tr)
+    del E_tr
+    cmd_predict(args, data, dev)
+
+
+def predict_oof_train(args, data, dev, E_tr):
+    """Скор сети (лучший чекпойнт) для исключённых из обучения файлов train -> <out>/oof_train/<имя>.parquet."""
+    cfg, sd, info = load_ckpt(args.out, args.ckpt)
+    model = build_model(cfg).to(dev)
+    model.load_state_dict(sd)
+    ex = sorted(p.name for p in Path(args.exclude_dir).glob("*.parquet"))
+    files = [f for f in parts(data, "train") if f.name in set(ex)]
+    od = args.out / "oof_train"
+    od.mkdir(exist_ok=True)
+    log(f"OOF-скор для {len(files)} файлов train ({info})")
+    for f in files:
+        if (od / f.name).exists():
+            continue
+        p = predict_split(model, [f], E_tr, args, dev)
+        cols = {"feed_id": pa.array(p["feed_id"].astype(np.int32)), "item_id": pa.array(p["item_id"].astype(np.int32)),
+                "score": pa.array(p["score"].astype(np.float32))}
+        if "prod" in p:
+            cols["prod"] = pa.array(p["prod"].astype(np.float32))
+        tmp = od / (f.stem + ".tmp")
+        pq.write_table(pa.table(cols), tmp)
+        os.replace(tmp, od / f.name)
+    log(f"OOF-скор train: {od}")
+
+
+def load_ckpt(run, which):
+    """which = best (model.pt, выбран по val) или last (финальные веса last.pt: выбор не смотрел на val)."""
+    if which == "best":
+        ck = torch.load(run / "model.pt", map_location="cpu", weights_only=False)
+        return ck["cfg"], ck["state_dict"], f"model.pt step {ck['step']}, val NDCG {ck['val_ndcg']:.5f}"
+    ck = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
+    cfg = json.loads((run / "config.json").read_text())
+    if ck.get("ema") is not None:
+        return cfg, ck["ema"], f"last.pt (EMA) step {ck['step']}"
+    return cfg, ck["state_dict"], f"last.pt step {ck['step']}"
+
+
+def write_test(data, p, path):
+    sub = pa.table({"feed_id": p["feed_id"].astype(np.int32), "item_id": p["item_id"].astype(np.int32),
+                    "score": p["score"].astype(np.float32)})
+    s = pq.read_table(data / "sample_submission.parquet", columns=["feed_id", "item_id"])
+    ka = np.sort(s.column("feed_id").to_numpy().astype(np.int64) * 2 ** 32 + s.column("item_id").to_numpy())
+    kb = np.sort(p["feed_id"].astype(np.int64) * 2 ** 32 + p["item_id"])
+    if not np.array_equal(ka, kb) or not np.isfinite(p["score"]).all():
+        raise SystemExit("сабмит не совпадает с sample_submission")
+    tmp = path.with_suffix(".tmp")
+    pq.write_table(sub, tmp)
+    os.replace(tmp, path)
+
+
+def fold_of(user_id, k):
+    """Фолды по пользователю — как в PROTOCOL.md и 03_train.py."""
+    u = np.asarray(user_id).astype(np.uint64)
+    return (((u * np.uint64(2654435761)) % np.uint64(2 ** 32)) % np.uint64(k)).astype(np.int64)
+
+
+def feed_z_np(feed, s):
+    start = np.r_[0, np.flatnonzero(feed[1:] != feed[:-1]) + 1]
+    gid = np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(feed)]))
+    n = np.bincount(gid)
+    m = np.bincount(gid, s) / n
+    v = np.bincount(gid, (s - m[gid]) ** 2) / n
+    return (s - m[gid]) / (np.sqrt(v[gid]) + 1e-9)
+
+
+def cmd_finetune(args, data, dev):
+    """Дообучение предобученной на train сети на val с честным OOF (как v6 у бустинга):
+    фолд k — оценка; число эпох подбирается на фолде k+1 (обучение на остальных 8);
+    затем refit на 9 фолдах с найденным числом эпох; предсказание фолда k и test.
+    val перемешан случайно -> позиционного сдвига нет, pos_bias не используется."""
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    cfg, init_sd, info = load_ckpt(args.init, args.init_ckpt)
+    set_ist_eval_window(cfg.get("ist_eval_window", 3))
+    cfg = dict(cfg)
+    if args.ft_dropout is not None:
+        cfg["dropout"] = args.ft_dropout
+    (out / "config.json").write_text(json.dumps(cfg, indent=2))
+    hmax = cfg["hmax"]
+    log(f"старт с {args.init} ({info}); фолдов {args.folds}, сидов {args.ft_seeds}, до {args.ft_epochs} эпох, lr {args.ft_lr}")
+    E_va = load_embeddings(data, "val", True)
+    va = pa.concat_tables([pq.read_table(f) for f in parts(data, "val")])
+    need_pop(cfg, data, ["val", "test"])
+    blk = Block(va, E_va, hmax, split="val")
+    del va
+    nf = len(blk.feed_id)
+    fold = fold_of(blk.user_id, args.folds)
+    if args.ft_split == "day":
+        # проверка «дообучение на более свежих днях помогает следующим дням»: 22.09 (день 16) -> 23–24.09
+        fold = (blk.day >= 17).astype(np.int64)
+        args.folds = 2
+        log(f"разбиение по дням: 22.09 — {int((fold == 0).sum()):,} лент, 23–24.09 — {int((fold == 1).sum()):,} лент")
+    # батчи внутри каждого фолда, один раз
+    fb = {k: [blk.make(f) for f in blk.batches(args.max_tokens, args.max_bs, False, None, subset=fold == k)]
+          for k in range(args.folds)}
+    log(f"val: {nf:,} лент; батчей на фолд ~{np.mean([len(v) for v in fb.values()]):.0f}")
+    E_te = load_embeddings(data, "test", True)
+    te_files = parts(data, "test")
+    amp = dev.type == "cuda" and args.amp
+
+    @torch.no_grad()
+    def predict_batches(model, batches):
+        model.eval()
+        fe, it, sc, tg = [], [], [], []
+        for b in batches:
+            tb = to_dev(b, dev)
+            with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
+                rel = model(tb)
+            m = b["c_mask"]
+            fe.append(np.repeat(b["feed_id"], m.sum(1)))
+            it.append(b["item_id"][m])
+            sc.append(rel.float().cpu().numpy()[m])
+            tg.append(b["target"][m])
+        model.train()
+        return np.concatenate(fe), np.concatenate(it), np.concatenate(sc), np.concatenate(tg)
+
+    def eval_ndcg(model, batches):
+        f, _, s, y = predict_batches(model, batches)
+        o = np.argsort(f, kind="stable")
+        return ndcg(f[o], s[o], y[o])
+
+    def train_phase(train_folds, epochs, seed, es_batches=None):
+        """Обучение с init на батчах train_folds; если es_batches — вернуть NDCG после каждой эпохи."""
+        torch.manual_seed(seed)
+        model = build_model(cfg).to(dev)
+        model.load_state_dict(init_sd)
+        model.train()
+        opt = torch.optim.AdamW(model.parameters(), lr=args.ft_lr, weight_decay=args.wd)
+        warm = args.ft_warmup
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm))
+        batches = [b for k in train_folds for b in fb[k]]
+        rng = np.random.default_rng(seed)
+        curve = []
+        if es_batches is not None:
+            curve.append(eval_ndcg(model, es_batches))   # эпоха 0 = без дообучения
+        for ep in range(epochs):
+            for i in rng.permutation(len(batches)):
+                tb = to_dev(batches[i], dev)
+                with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
+                    rel = model(tb)
+                loss = loss_fn(rel, tb["target"], tb["c_mask"], cfg["loss"])
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+                sched.step()
+            if es_batches is not None:
+                curve.append(eval_ndcg(model, es_batches))
+        return model, curve
+
+    if args.ft_split == "day":
+        # кривая: дообучение на 22.09, оценка на 23–24.09 (эпоха 0 = исходная сеть), несколько сидов
+        curves = []
+        for sd in range(args.ft_seeds):
+            _, curve = train_phase([0], args.ft_epochs, args.seed + 1000 * sd, es_batches=fb[1])
+            curves.append(curve)
+            log(f"сид {sd + 1}: NDCG на 23–24.09 по эпохам 0..{args.ft_epochs} = " + " ".join(f"{c:.4f}" for c in curve))
+        mc = np.mean(curves, 0)
+        log("среднее по сидам: " + " ".join(f"{c:.4f}" for c in mc) + f"  (прирост лучшей эпохи {mc.max() - mc[0]:+.4f})")
+        (out / "ftday_curve.json").write_text(json.dumps({"curves": curves, "mean": mc.tolist()}, indent=2))
+        if args.ft_apply > 0:
+            # дообучение на ВСЁМ val заданное число эпох -> предсказание test (val OOF невозможен: только сабмит)
+            te_sum, te_keys = None, None
+            for sd in range(args.ft_seeds):
+                model, _ = train_phase([0, 1], args.ft_apply, args.seed + 1000 * sd)
+                p = predict_split(model, te_files, E_te, args, dev)
+                o2 = np.lexsort((p["item_id"], p["feed_id"]))
+                tf, ti, ts = p["feed_id"][o2], p["item_id"][o2], p["score"][o2].astype(np.float64)
+                te_keys = (tf, ti)
+                te_sum = feed_z_np(tf, ts) if te_sum is None else te_sum + feed_z_np(tf, ts)
+            write_test(data, {"feed_id": te_keys[0], "item_id": te_keys[1], "score": te_sum}, out / "test_only_submission.parquet")
+            log(f"сабмит (только test, val не оценить): {out / 'test_only_submission.parquet'}")
+        return
+
+    # продолжение после обрыва
+    part = out / "partial.npz"
+    sig = json.dumps({k: str(v) for k, v in sorted(vars(args).items()) if k not in ("heartbeat",)})
+    oof_parts, te_sum, te_keys, k0, log_rows = {}, None, None, 0, []
+    if part.exists():
+        with np.load(part, allow_pickle=False) as z:
+            if str(z["sig"]) == sig:
+                k0 = int(z["k_done"])
+                te_sum = z["te_sum"].copy()
+                te_keys = (z["te_f"].copy(), z["te_i"].copy())
+                for k in range(k0):
+                    oof_parts[k] = (z[f"of{k}"].copy(), z[f"oi{k}"].copy(), z[f"os{k}"].copy(), z[f"oy{k}"].copy())
+                log(f"ПРОДОЛЖАЮ: готово фолдов {k0}/{args.folds}")
+            else:
+                log("partial.npz от другого запуска — начинаю заново")
+    t0 = time.time()
+    for k in range(k0, args.folds):
+        es = (k + 1) % args.folds
+        fit_folds = [j for j in range(args.folds) if j not in (k, es)]
+        all_folds = [j for j in range(args.folds) if j != k]
+        o_sum, t_sum = None, None
+        for sd in range(args.ft_seeds):
+            seed = args.seed + 1000 * sd + k
+            _, curve = train_phase(fit_folds, args.ft_epochs, seed, es_batches=fb[es])
+            best_ep = int(np.argmax(curve))
+            ep_refit = best_ep if args.no_refit_scale else max(best_ep, int(round(best_ep * 1.1)))
+            if args.no_refit:
+                model, _ = train_phase(fit_folds, best_ep, seed)
+            else:
+                model, _ = train_phase(all_folds, ep_refit, seed)
+            f, i, s, y = predict_batches(model, fb[k])
+            o = np.lexsort((i, f))
+            f, i, s, y = f[o], i[o], s[o], y[o]
+            o_sum = feed_z_np(f, s.astype(np.float64)) if o_sum is None else o_sum + feed_z_np(f, s.astype(np.float64))
+            p = predict_split(model, te_files, E_te, args, dev)
+            o2 = np.lexsort((p["item_id"], p["feed_id"]))
+            tf, ti, ts = p["feed_id"][o2], p["item_id"][o2], p["score"][o2].astype(np.float64)
+            if te_keys is None:
+                te_keys = (tf, ti)
+                te_sum = np.zeros(len(ts))
+            assert np.array_equal(te_keys[0], tf) and np.array_equal(te_keys[1], ti)
+            te_sum += feed_z_np(tf, ts) / (args.folds * args.ft_seeds)
+            log(f"фолд {k + 1}/{args.folds} сид {sd + 1}: кривая на фолде {es + 1} (эп 0..{args.ft_epochs}) = "
+                + " ".join(f"{c:.4f}" for c in curve) + f" -> эпох {best_ep} (refit {ep_refit})")
+        oof_parts[k] = (f, i, o_sum / args.ft_seeds, y)
+        fs = ndcg(f, o_sum, y)
+        el = time.time() - t0
+        log(f"фолд {k + 1}/{args.folds}: OOF NDCG = {fs:.5f} | прошло {el / 60:.1f} мин, осталось "
+            f"~{el / (k + 1 - k0) * (args.folds - k - 1) / 60:.0f} мин")
+        tmp = out / "partial.tmp.npz"
+        dd = {"sig": np.array(sig), "k_done": k + 1, "te_sum": te_sum, "te_f": te_keys[0], "te_i": te_keys[1]}
+        for j, (a, b_, c, d) in oof_parts.items():
+            dd.update({f"of{j}": a, f"oi{j}": b_, f"os{j}": c, f"oy{j}": d})
+        np.savez(tmp, **dd)
+        os.replace(tmp, part)
+    f = np.concatenate([oof_parts[k][0] for k in range(args.folds)])
+    i = np.concatenate([oof_parts[k][1] for k in range(args.folds)])
+    s = np.concatenate([oof_parts[k][2] for k in range(args.folds)])
+    y = np.concatenate([oof_parts[k][3] for k in range(args.folds)])
+    o = np.lexsort((i, f))
+    f, i, s, y = f[o], i[o], s[o], y[o]
+    score = ndcg(f, s, y)
+    log(f"OOF val NDCG = {score:.5f}")
+    pq.write_table(pa.table({"feed_id": f.astype(np.int32), "item_id": i.astype(np.int32),
+                             "target": y.astype(np.int8), "score": s.astype(np.float32)}), out / "oof_val.parquet")
+    write_test(data, {"feed_id": te_keys[0], "item_id": te_keys[1], "score": te_sum}, out / "submission.parquet")
+    (out / "metrics.json").write_text(json.dumps({"oof_ndcg": score, "init": str(args.init)}, indent=2))
+    log(f"сабмит: {out / 'submission.parquet'} (проверен по sample_submission)")
+    part.unlink(missing_ok=True)
+
+
+def cmd_predict(args, data, dev):
+    out = args.out
+    cfg, sd, info = load_ckpt(out, args.ckpt)
+    set_ist_eval_window(cfg.get("ist_eval_window", 3))
+    model = build_model(cfg).to(dev)
+    model.load_state_dict(sd)
+    args.hmax = cfg["hmax"]
+    need_pop(cfg, data, ["val", "test"])
+    log(f"чекпойнт {info}")
+    for split in ["val", "test"]:
+        E = load_embeddings(data, split, True)
+        p = predict_split(model, parts(data, split), E, args, dev)
+        if "prod" in p:   # скор вспомогательной головы -> <out>/prod/ в формате запуска (для 08_nnfeat / 04_blend)
+            (out / "prod").mkdir(exist_ok=True)
+            q = {"feed_id": p["feed_id"], "item_id": p["item_id"], "score": p["prod"]}
+            if split == "val":
+                pq.write_table(pa.table({"feed_id": q["feed_id"].astype(np.int32), "item_id": q["item_id"].astype(np.int32),
+                                         "target": p["target"].astype(np.int8), "score": q["score"].astype(np.float32)}),
+                               out / "prod" / "val_pred.parquet")
+                log(f"prod-голова: val NDCG = {ndcg(p['feed_id'], p['prod'], p['target']):.5f}")
+            else:
+                write_test(data, q, out / "prod" / "submission.parquet")
+        if split == "val":
+            log(f"val NDCG (проверка) = {ndcg(p['feed_id'], p['score'], p['target']):.5f}")
+            pq.write_table(pa.table({"feed_id": p["feed_id"].astype(np.int32), "item_id": p["item_id"].astype(np.int32),
+                                     "target": p["target"].astype(np.int8), "score": p["score"].astype(np.float32)}),
+                           out / "val_pred.parquet")
+        else:
+            sub = pa.table({"feed_id": p["feed_id"].astype(np.int32), "item_id": p["item_id"].astype(np.int32),
+                            "score": p["score"].astype(np.float32)})
+            s = pq.read_table(data / "sample_submission.parquet", columns=["feed_id", "item_id"])
+            ka = np.sort(s.column("feed_id").to_numpy().astype(np.int64) * 2 ** 32 + s.column("item_id").to_numpy())
+            kb = np.sort(p["feed_id"].astype(np.int64) * 2 ** 32 + p["item_id"])
+            if not np.array_equal(ka, kb) or not np.isfinite(p["score"]).all():
+                raise SystemExit("сабмит не совпадает с sample_submission")
+            pq.write_table(sub, out / "submission.parquet")
+            log(f"сабмит: {out / 'submission.parquet'} (проверен по sample_submission)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["train", "predict", "finetune"])
+    ap.add_argument("--ckpt", default="best", choices=["best", "last"], help="predict: model.pt или last.pt")
+    # finetune: дообучение на val по фолдам (честный OOF)
+    ap.add_argument("--init", type=Path, help="finetune: папка предобученного запуска")
+    ap.add_argument("--init-ckpt", default="last", choices=["best", "last"])
+    ap.add_argument("--folds", type=int, default=10)
+    ap.add_argument("--ft-seeds", type=int, default=1)
+    ap.add_argument("--ft-epochs", type=int, default=8)
+    ap.add_argument("--ft-lr", type=float, default=2e-4)
+    ap.add_argument("--ft-warmup", type=int, default=30)
+    ap.add_argument("--ft-dropout", type=float, default=None)
+    ap.add_argument("--ft-split", default="user", choices=["user", "day"],
+                    help="finetune: user = честный OOF по фолдам; day = дообучить на 22.09, оценить на 23–24.09")
+    ap.add_argument("--ft-apply", type=int, default=0, help="finetune day: дообучить на всём val столько эпох -> сабмит test")
+    ap.add_argument("--no-refit", action="store_true", help="finetune: без refit на 9 фолдах")
+    ap.add_argument("--no-refit-scale", action="store_true", help="finetune: refit без +10%% эпох")
+    ap.add_argument("--data", default=".", type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    # данные
+    ap.add_argument("--train-every", type=int, default=1, help="брать каждый N-й файл train")
+    ap.add_argument("--train-offset", type=int, default=0)
+    ap.add_argument("--exclude-dir", type=Path, default=None,
+                    help="не учиться на файлах train с такими именами (папка признаков бустинга) -> OOF-скор для стекинга")
+    ap.add_argument("--hmax", type=int, default=256, help="сколько последних событий истории брать")
+    ap.add_argument("--max-tokens", type=int, default=12000, help="кандидатов в батче (B * maxM)")
+    ap.add_argument("--eval-tokens", type=int, default=24000)
+    ap.add_argument("--max-bs", type=int, default=256)
+    ap.add_argument("--no-emb-ram", dest="emb_ram", action="store_false",
+                    help="не грузить эмбеддинги train (10 ГБ) в RAM, читать с диска")
+    # модель
+    ap.add_argument("--d", type=int, default=128)
+    ap.add_argument("--layers", type=int, default=2)
+    ap.add_argument("--hist-layers", type=int, default=1)
+    ap.add_argument("--act", default="relu", choices=["relu", "gelu"], help="активация FFN трансформеров (relu — старые сети)")
+    ap.add_argument("--exposed", action="store_true", help="в основном лоссе только кандидаты не ниже последнего клика ленты (точно просмотренные)")
+    ap.add_argument("--rnd-w", type=float, default=1.0, help="вес случайных лент train (feats/rnd.npz); 1 = выключено")
+    ap.add_argument("--pair-topk", type=int, default=0, help="arch pair: сколько ближайших по cos событий брать на кандидата (0 = все)")
+    ap.add_argument("--pair-last", type=int, default=0, help="arch pair: сколько последних событий брать всегда")
+    ap.add_argument("--pair-sel", default="cos", choices=["cos", "cat", "learn"], help="arch pair: отбор событий — по cos с кандидатом, по категории кандидата и свежести, или по обученной мере")
+    ap.add_argument("--pair-jit", action="store_true", help="arch pair: при обучении число отбираемых событий случайно на каждом батче (k/2..2k, last/2..2·last)")
+    ap.add_argument("--pair-sel-w", type=float, default=0.2, help="arch pair, --pair-sel learn: вес вспомогательной потери меры отбора")
+    ap.add_argument("--pair-heads", type=int, default=1, help="arch pair: сколько независимых голов внимания")
+    ap.add_argument("--pair-stages", type=int, default=1, help="arch pair: сколько проходов парного внимания")
+    ap.add_argument("--pair-cv", action="store_true", help="arch pair: covis для каждой пары кандидат x событие (19_covis_pair.py)")
+    ap.add_argument("--pair-hist", action="store_true", help="arch pair: сначала энкодер истории, затем парные взаимодействия")
+    ap.add_argument("--arch", default="trans", choices=["trans", "pair", "hybrid"], help="trans — трансформер; pair — парные взаимодействия кандидат x событие")
+    ap.add_argument("--hist-norm", action="store_true", help="финальный LayerNorm энкодера истории (при norm_first его нет, память не нормирована)")
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--dropout", type=float, default=0.1)
+    ap.add_argument("--loss", default="listwise", choices=["listwise", "bce", "both", "excl"])
+    ap.add_argument("--xf", action="store_true", help="доп. признаки: популярность item в части датасета, z-score f1..f5 в ленте")
+    ap.add_argument("--catf", action="store_true", help="явные категорийные признаки (доля категории в истории/последних/кликах/ленте)")
+    ap.add_argument("--bias-mlp", action="store_true", help="позиционный сдвиг зависит от позиции, длины ленты и истории")
+    ap.add_argument("--fcat", action="store_true",
+                    help="для каждой категории свой наклон по z-score f1..f5 в ленте (эффект f2 зависит от категории)")
+    ap.add_argument("--hf", action="store_true",
+                    help="f4/f5 товаров истории (11_itemf.py) + похожесть кандидата на привычки пользователя по f4/f5")
+    ap.add_argument("--istat2", action="store_true",
+                    help="популярность товара в историях + CTR пользователя в категории (прошлое, 10b_itemstats2.py)")
+    ap.add_argument("--istat", action="store_true", help="статистики товара/пользователя из прошлого train (10_itemstats.py)")
+    ap.add_argument("--dw", action="store_true",
+                    help="веса лент train под распределение test: длина истории x длина ленты (15_domain_weights.py)")
+    ap.add_argument("--covis", action="store_true",
+                    help="совместная встречаемость кандидата с историей в историях train (16_covis.py), без утечки")
+    ap.add_argument("--cpop", action="store_true",
+                    help="популярность товара в своём периоде по чужим лентам (13_cpop.py), без утечки своего клика")
+    ap.add_argument("--idemb", action="store_true",
+                    help="обучаемые эмбеддинги id частых товаров (12_idvocab.py) для кандидатов и истории")
+    ap.add_argument("--xf-mode", default="both", choices=["both", "pop", "fz"], help="--xf: какие признаки (fz = только z-score f1..f5)")
+    ap.add_argument("--aux-next", type=float, default=0.0, help="вес самообучения по истории (угадать последнее событие), 0 = выкл")
+    ap.add_argument("--aux-tau", type=float, default=10.0, help="температура цели вспомогательной головы (ранг/tau)")
+    ap.add_argument("--aux-pos", type=float, default=0.0, help="вес вспомогательной головы (порядок боевого ранкера), 0 = выкл")
+    ap.add_argument("--no-debias", dest="debias", action="store_false", help="без поправки на позицию")
+    # обучение
+    ap.add_argument("--epochs", type=int, default=1)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--wd", type=float, default=0.01)
+    ap.add_argument("--warmup", type=int, default=500)
+    ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--log-every", type=int, default=200)
+    ap.add_argument("--patience", type=int, default=0, help="0 = без early stopping")
+    ap.add_argument("--no-amp", dest="amp", action="store_false")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--recency-tau", type=float, default=0.0,
+                    help="вес ленты train = exp((день - 14) / tau): свежие дни важнее (дрейф каталога); 0 = выкл")
+    ap.add_argument("--ema", type=float, default=0.0, help="EMA весов (например 0.999); 0 = выкл")
+    ap.add_argument("--ckpt-min", type=float, default=10, help="чекпойнт для продолжения каждые N минут")
+    ap.add_argument("--heartbeat", type=int, default=180, help="строка прогресса не реже раза в N секунд")
+    ap.add_argument("--restart", action="store_true", help="начать заново, игнорируя last.pt")
+    ap.add_argument("--init-from", type=Path, default=None,
+                    help="train: начать с весов готового запуска (дообучение, например на поздних днях train)")
+    ap.add_argument("--init-from-ckpt", default="best", choices=["best", "last"])
+    ap.add_argument("--day-min", type=int, default=-1,
+                    help="train: только ленты с днём >= N (0 = 06.09; 11..13 = 17–19.09); -1 = все")
+    ap.add_argument("--day-max", type=int, default=-1,
+                    help="train: только ленты с днём <= N (8 = до 14.09: «дальний val» — val через 8–10 дней, как приват); -1 = все")
+    ap.add_argument("--ist-lag", action="store_true",
+                    help="istat в train с отставанием как на тесте (7-10 дней): строки C видят только A, строки B — ничего")
+    ap.add_argument("--ist-eval-window", type=int, default=3, choices=[1, 2, 3],
+                    help="istat для val/test: 3 = весь train (A+B+C); 2 = A+B (вместе с --day-max 8)")
+    args = ap.parse_args()
+    data = find_root(args.data)
+    dev = torch.device(args.device)
+    if dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        log(f"GPU: {torch.cuda.get_device_name(0)}")
+    if args.mode == "train":
+        cmd_train(args, data, dev)
+    elif args.mode == "finetune":
+        cmd_finetune(args, data, dev)
+    else:
+        cmd_predict(args, data, dev)
+
+
+if __name__ == "__main__":
+    main()

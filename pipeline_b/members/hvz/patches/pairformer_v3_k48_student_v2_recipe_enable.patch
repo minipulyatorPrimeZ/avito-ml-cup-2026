@@ -1,0 +1,42 @@
+diff --git a/configs/recipes/model_full_dualstream.toml b/configs/recipes/model_full_dualstream.toml
+index 8a52176..845a763 100644
+--- a/configs/recipes/model_full_dualstream.toml
++++ b/configs/recipes/model_full_dualstream.toml
+@@ -14,6 +14,12 @@ use_dual_stream_ret = true
+ fp32_score_arith = true
+ dedup_hist_dense = true
+ within_cat_dense = true
++mask_f5_zero_norm = true
++aux_norm_by_max_feeds = true
++use_pair_edge_bias = true
++pair_edge_hidden_dim = 16
++use_policy_bias = true
++use_dynamic_tournament_k48 = true
+ 
+ [view]
+ # One entry per pre-computed input, in the column order of the dense block.
+diff --git a/configs/recipes/student_full_dualstream.toml b/configs/recipes/student_full_dualstream.toml
+index 6c45292..4426146 100644
+--- a/configs/recipes/student_full_dualstream.toml
++++ b/configs/recipes/student_full_dualstream.toml
+@@ -3,14 +3,18 @@
+ # student_wide_t25.toml. One run: 99,840 steps, about 4 hours on one GPU.
+ 
+ model = "full_dualstream"                     # configs/recipes/model_full.toml: 34 inputs, width 192
++width = 192
+ 
+ [targets]
+ loss_type = "ovn"
+ softclone_alpha = 0.25
++aux_norm_by_max_feeds = true
++use_within_cat_pl = true
++position_decay = "cosine"
+ teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
+ teacher_weight = 0.5               # main target = 0.5 * clicks / n_clicks + 0.5 * softmax(teacher scores)
+-position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+-position_weight_end = 0.1          # ... then annealed with the learning rate down to this
++position_weight = 0.40             # initial weight of within-cat PL(pos) before cosine decay ...
++position_weight_end = 0.05         # ... decayed by cosine over the whole run so clicks dominate cooldown
+ position_temperature = 10.0        # its target is softmax(-position / 10)
+ 
+ [schedule]

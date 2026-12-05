@@ -1,0 +1,41 @@
+diff --git a/configs/recipes/model_full_dualstream.toml b/configs/recipes/model_full_dualstream.toml
+index 8a52176..8f27b78 100644
+--- a/configs/recipes/model_full_dualstream.toml
++++ b/configs/recipes/model_full_dualstream.toml
+@@ -14,6 +14,15 @@ use_dual_stream_ret = true
+ fp32_score_arith = true
+ dedup_hist_dense = true
+ within_cat_dense = true
++use_es_deltanet = true
++delta_n_heads = 6
++delta_head_dim = 32
++delta_chunk_size = 32
++retrieval_mode = "twin_split"
++mask_f5_zero_norm = true
++add_orth_resid_features = true
++use_me_aux = true
++me_aux_window = 256
+ 
+ [view]
+ # One entry per pre-computed input, in the column order of the dense block.
+diff --git a/configs/recipes/teacher_hard_label_dualstream.toml b/configs/recipes/teacher_hard_label_dualstream.toml
+index 260c654..783201e 100644
+--- a/configs/recipes/teacher_hard_label_dualstream.toml
++++ b/configs/recipes/teacher_hard_label_dualstream.toml
+@@ -5,12 +5,14 @@
+ # One run: 98,350 steps, about 3 hours on one GPU.
+ 
+ model = "full_dualstream"                     # configs/recipes/model_full.toml: 34 inputs ...
+-width = 128                        # ... at width 128 (1,008,512 parameters)
++width = 192                        # ... at width 192 (DeltaNet 6x32=192 + TWIN 8+8 + World Loss)
+ 
+ [targets]
+ loss_type = "ovn"
+ softclone_alpha = 0.25
+-teacher_weight = 0.0               # no teacher: the main target is the clicks
++aux_norm_by_max_feeds = true
++multievent_aux_weight = 0.25
++teacher_weight = 0.0               # no teacher: 0% hivaze-KD, clicks + causal world loss
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+ position_weight_end = 0.1          # ... then annealed with the learning rate down to this
+ position_temperature = 10.0        # its target is softmax(-position / 10)

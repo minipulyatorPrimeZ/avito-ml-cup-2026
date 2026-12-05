@@ -1,0 +1,7 @@
+@echo off
+REM 15.11 val2 (random train feeds days 11-13) for far_imlp, far_imlp_s22: compare with far_f32 seeds on q > 0.9
+if not exist runs\far_imlp_s22\submission.parquet (echo far_imlp_s22 not ready >> runs_val2_eval.log & goto :eof)
+if not exist runs\far_imlp_s22\val2_pred.parquet (
+  %PY% eval_val2_all.py --only far_imlp,far_imlp_s22 >> runs_val2_eval.log 2>&1
+)
+if exist runs\far_imlp_s22\val2_pred.parquet echo done > tasks\0809_val2_imlp.done

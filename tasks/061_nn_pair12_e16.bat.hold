@@ -1,0 +1,7 @@
+@echo off
+REM 11.11 near: pair network 8+4 events, 16 epochs, seed 35 (do pair nets gain from longer training like the far curves suggest? transformer saturated at 12), without the 32 feature files
+if not exist D:\avitoTech\feats\covis_pair\DONE (echo pair covis not ready >> runs_nn_pair12_e16.log & goto :eof)
+if not exist runs\nn_pair12_e16\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_pair12_e16 --aux-pos 0.3 --epochs 16 --eval-every 15000 --seed 35 --ema 0.999 --istat --covis --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --exclude-dir %FEATS%\train >> runs_nn_pair12_e16.log 2>&1
+)
+if exist runs\nn_pair12_e16\submission.parquet echo done > tasks\061_nn_pair12_e16.done

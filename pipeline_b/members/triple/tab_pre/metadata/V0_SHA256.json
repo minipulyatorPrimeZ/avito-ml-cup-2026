@@ -1,0 +1,2562 @@
+[
+  {
+    "path": "part-00000-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20141606,
+    "sha256": "5f58fbbdc31a2b0316b8c362ae93d687b0ea2d61f09809710fb2785350adb14e"
+  },
+  {
+    "path": "part-00001-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19691016,
+    "sha256": "7792647949739b211e89244d65ec51fa4d429a8f1092cb63ec23ada5ceec6ca3"
+  },
+  {
+    "path": "part-00002-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20415027,
+    "sha256": "a89b02967f130033cd1c53fba2600aba22c1a6c0fae02db8472ff5f7ae34196b"
+  },
+  {
+    "path": "part-00003-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20406036,
+    "sha256": "3023a2e0761ca38d3a9b6e4751837b2df13218b547a65882271ca6a232529c02"
+  },
+  {
+    "path": "part-00004-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20364655,
+    "sha256": "f1bf319c090eea6db2d6f803b91fb94eb5ee711bfc3957eea454312b41da0ce4"
+  },
+  {
+    "path": "part-00005-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20384238,
+    "sha256": "5998213186fd97d8cd51ff25bf4b5ea78979e4c0e3f71ffa10776d8dfa3f16a4"
+  },
+  {
+    "path": "part-00006-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20271144,
+    "sha256": "fec6bce2d06a10d30008e4ec777c61dae3cf2849f8f20b89b069e0bdb85ba34f"
+  },
+  {
+    "path": "part-00007-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20048329,
+    "sha256": "2b5832349d5983bc6094f9465ece3fc41e9975512177e786965b43fbdd0f307a"
+  },
+  {
+    "path": "part-00008-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20421670,
+    "sha256": "9b519f3dc3350525795d66186c8a92de135ab69c7c96d2c07549dba099be4fb3"
+  },
+  {
+    "path": "part-00009-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20210912,
+    "sha256": "7304baa2561de93559a92603cfaedd4d29c18419b70262703eaf3218f007edb7"
+  },
+  {
+    "path": "part-00010-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20048271,
+    "sha256": "545305088aaaeb80cb983494a4c13351a668214a2ed0866cbe467e2e19e735e8"
+  },
+  {
+    "path": "part-00011-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19719667,
+    "sha256": "42b9351ad3c7293a2e0b49d376dc6e917b8618a395eeae110d5705267c426076"
+  },
+  {
+    "path": "part-00012-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20155729,
+    "sha256": "9c9bdfabf33a3e775ccf25a5749c59a9f91f610192108329dd004bab9adc7c1d"
+  },
+  {
+    "path": "part-00013-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20084417,
+    "sha256": "3403469b70b25fec94c922ec0fde513eb6f2ef14c4fcf02ae0a60529c820d151"
+  },
+  {
+    "path": "part-00014-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20302203,
+    "sha256": "021b0d6c4c0e816e6c1e1395dcae7bf1d7720deb0b36a465b81cd3c963cf0364"
+  },
+  {
+    "path": "part-00015-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20574880,
+    "sha256": "e466b61c9970cb3748d803d0103f38c7277397cc4c216685dc7fa7c06555abb6"
+  },
+  {
+    "path": "part-00016-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20113177,
+    "sha256": "21344f909549d2d98dc0f889077bea1872fdfa02084db760e7249b36851a9801"
+  },
+  {
+    "path": "part-00017-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20263242,
+    "sha256": "13d15586c743899d76075f3bef31d5c2504ca67f8ac17632d7d653de957496ce"
+  },
+  {
+    "path": "part-00018-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20083818,
+    "sha256": "f73245f34ff9879b869130da9aa9126978b8f8930971cf5282449133fabde03a"
+  },
+  {
+    "path": "part-00019-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20172945,
+    "sha256": "48f0ebbc5409edfe0f3e02cb1c5c230969e265bffd6e615bd95761480b8083e6"
+  },
+  {
+    "path": "part-00020-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20399228,
+    "sha256": "adf2af2ae90a6566f658be51e753a01e40f49b13a7e7710bf73bcd1248d8c658"
+  },
+  {
+    "path": "part-00021-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20377916,
+    "sha256": "d6e2927c12604695005f902dfdea7f52a9af88092221e8d9984e145968d42007"
+  },
+  {
+    "path": "part-00022-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19910438,
+    "sha256": "33ceab71935b38044f12f01d36fd816deadebdc7c2d8b52a8f77d30d38a672d8"
+  },
+  {
+    "path": "part-00023-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20316986,
+    "sha256": "899bee29fa4f55e01a9ac34fbf8d6e5aaab95a7affcad94350890a1ede7190b7"
+  },
+  {
+    "path": "part-00024-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20537497,
+    "sha256": "85dcff147b7a311b346b10b24d2b4113d7392f2b26c2d7ecf3918e37710a32e1"
+  },
+  {
+    "path": "part-00025-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20782185,
+    "sha256": "1495dfc4bd810216afa3bdafd9060b119f28353c0bf66eb329cd483cbb3f9062"
+  },
+  {
+    "path": "part-00026-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19611989,
+    "sha256": "26c6d0a9338a97c1d9ed8c6406308182d1fbc08c902c802ce296a7fa57d2a972"
+  },
+  {
+    "path": "part-00027-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20152637,
+    "sha256": "1ef2312a1c3429656202f8d1ef4d2e04a61ef40ef350240a595233f06881695a"
+  },
+  {
+    "path": "part-00028-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20064309,
+    "sha256": "f55c097e69a4e047a4b3b067e76782980b500f19ea691fc0db1e98d29a10c420"
+  },
+  {
+    "path": "part-00029-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20578470,
+    "sha256": "d85584fafcfa2d087d3f9413bd177754e64f4cffbdfca573363061e2c2ca2531"
+  },
+  {
+    "path": "part-00030-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20424842,
+    "sha256": "e787afe2588a6e0bc0bdacc946c36a49f5f05f9be37f36cc9ac5384d94d173b0"
+  },
+  {
+    "path": "part-00031-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20413950,
+    "sha256": "474cc3f2d09ce71a3a788ffbbceb747d7501aa32cdf69a829813a1eef3b37e6e"
+  },
+  {
+    "path": "part-00032-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20098547,
+    "sha256": "043facf28bca272a54584afb03bfdf2d0fe2f3b98933e22504b000d5b34365d0"
+  },
+  {
+    "path": "part-00033-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20140287,
+    "sha256": "e98aabe375519fdeefea9f40f85db000cd530e88b125fb690d63444edee747d6"
+  },
+  {
+    "path": "part-00034-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20335284,
+    "sha256": "8c6e955aaac9368b0eec02eed9d84ce5e527ef26ca223963607973eea140412f"
+  },
+  {
+    "path": "part-00035-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20091342,
+    "sha256": "6dba67037badfae6daedfd9e50499d1e8c5b1bc72dcaf5fcf1293b7d1b5045fa"
+  },
+  {
+    "path": "part-00036-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20163079,
+    "sha256": "96496925148d648490688b6ae57fde0c4c23a7fb96be28385c1cf0ec01d8a495"
+  },
+  {
+    "path": "part-00037-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19907700,
+    "sha256": "4ce3b0403ac7b84602f5a9eb33b175f234f3c38234f952640bea26a7570cfc5c"
+  },
+  {
+    "path": "part-00038-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20231258,
+    "sha256": "a97f47bd4c6d5a169b3fa2b233a477d21eb0c4a819962741dd0b3a6e2ae401b0"
+  },
+  {
+    "path": "part-00039-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20081450,
+    "sha256": "de70b88e77190550209257402e9fb9e9f7bb756bfc9ad038a785c68a5f784bc9"
+  },
+  {
+    "path": "part-00040-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20356889,
+    "sha256": "8779093b5e7ddc6157d9e4994064804661d8837764bf6618e4a3ddd24b73dadb"
+  },
+  {
+    "path": "part-00041-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20327869,
+    "sha256": "ddee6e6db35758473b66b47639e859231fcb38bc2a3fe0519c8c3bb456415f76"
+  },
+  {
+    "path": "part-00042-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20373078,
+    "sha256": "1ab34d20926f3c9d462108b85d3f02c77cf402036c81c0591f2e3ccd0573a38e"
+  },
+  {
+    "path": "part-00043-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20101300,
+    "sha256": "a099c7fa749f63a0866967c4d4bfcc56b01bf3151f5317fd79a1abf1a6dfac19"
+  },
+  {
+    "path": "part-00044-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20585204,
+    "sha256": "3abee2a72234a06ade0a71a7188e1ac6e108d014a610a5937f3363a3b592577c"
+  },
+  {
+    "path": "part-00045-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20482676,
+    "sha256": "96b5fb916612fcdbe686d6e2607cc018fee1e96993fe90e6b1dce6aff013daa8"
+  },
+  {
+    "path": "part-00046-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20411269,
+    "sha256": "edd1bab2e0e50d41c6a5d5d8c91892f6c4a13795c38549b715b4c23c712ddea4"
+  },
+  {
+    "path": "part-00047-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20512328,
+    "sha256": "e98c6c7d0f5aaf530786febd6c24414e21e67af137be81db2f99ab2c83f283a8"
+  },
+  {
+    "path": "part-00048-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20357776,
+    "sha256": "a55660dd31cfb3bddab2a2f4b6eb9b42e03e8d8fbf2538a9fc2e2a29f3381fff"
+  },
+  {
+    "path": "part-00049-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20263741,
+    "sha256": "c741f69d25b1a5d8ba6564e6466ae052c2b4259486c9826499a1e9b7080d389f"
+  },
+  {
+    "path": "part-00050-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20469473,
+    "sha256": "fa9b5a5969e9b818d72094301ef5e3984db72434cc2378fa7d2e0c78574d9603"
+  },
+  {
+    "path": "part-00051-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20190437,
+    "sha256": "569ae94e9f59cec68b967e0d163f1bffce43597ca05ec918602f5b095629941b"
+  },
+  {
+    "path": "part-00052-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20246408,
+    "sha256": "23cf6a92d8172c916424133b6a7ec910881e19b7e354c3d9748c8c5e421f4d22"
+  },
+  {
+    "path": "part-00053-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20650964,
+    "sha256": "e85f93d51e21055255a0a4e62b432d5b70d4564e84eac49b94151cda4135f12b"
+  },
+  {
+    "path": "part-00054-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20557176,
+    "sha256": "8d6d9270efe11486e129ae7efdb7fa2b5e4cf66d089d235053bdd6298fa5003f"
+  },
+  {
+    "path": "part-00055-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20445744,
+    "sha256": "e7d919143b6fe16dbced70c9cbaacee4f3f94452c96ad0341dc3dcb5dda02bfd"
+  },
+  {
+    "path": "part-00056-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20075534,
+    "sha256": "fcda357c597315fabe3d4515866722889341486a2cfcbeee282b9b2483a5dc25"
+  },
+  {
+    "path": "part-00057-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20100568,
+    "sha256": "f2bedf4f204cb26c76b4efaf7acf0a6deedf852a9e2ffe5ee89258fe9eb22dbf"
+  },
+  {
+    "path": "part-00058-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20190287,
+    "sha256": "633d90e2b137687c0896639bf8a3d4dc3928d996daa08437a3373dde0f9803b8"
+  },
+  {
+    "path": "part-00059-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20167439,
+    "sha256": "56690580b77e090effc83d9e9d2bbcc3e43aa11f254dd9feb17ae666b29aa990"
+  },
+  {
+    "path": "part-00060-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20386020,
+    "sha256": "be1946088ae623bd00d15b1d6e2f8f63f072d80affdac816f19cb389eeae443a"
+  },
+  {
+    "path": "part-00061-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20475858,
+    "sha256": "3f436d9d5eee901d8759b37b3cca3ebd8d01ebb9989dce0b866a4a76b672ceb9"
+  },
+  {
+    "path": "part-00062-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20187311,
+    "sha256": "ec09b54586dc3920297ce0cc8466fdac42afb6efa9dc1c31c5332308e219d14f"
+  },
+  {
+    "path": "part-00063-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19946240,
+    "sha256": "cf86e8170abe82b014ac2116df05c600a525bad64874a09aaf1f1dad1b4f9cb6"
+  },
+  {
+    "path": "part-00064-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20524359,
+    "sha256": "c0e9b6933412325977930be03b0b23111bb9178c9dfe0897663fae5c74479bcd"
+  },
+  {
+    "path": "part-00065-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20855292,
+    "sha256": "53f410e819c9d6d2f71c7d9a4e779b8cbbcfae554110f7b6748adcaf5bff8a7c"
+  },
+  {
+    "path": "part-00066-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20527159,
+    "sha256": "d4dfd71bc5166f227f4c2e4c95a3f8d9d1dc2486c92fd7c5c1ea93bd1add6cf9"
+  },
+  {
+    "path": "part-00067-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20756197,
+    "sha256": "22af0efcbab804ddd38cafe401c088b9539a1c06938079fbf496a970cc12b92e"
+  },
+  {
+    "path": "part-00068-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20298923,
+    "sha256": "f3888735a86b68bf83e68c43336b2656f76098b1b7a356f01c31b15f8563e35a"
+  },
+  {
+    "path": "part-00069-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20578756,
+    "sha256": "8a96e74e428f4cf19e1b777e1d557277822df9541024f1362c3482f06ac3f936"
+  },
+  {
+    "path": "part-00070-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19980222,
+    "sha256": "80205959f2e93543f8ee2a88c78be3419fa5fb00c50350eff01a3fd6959c9c0a"
+  },
+  {
+    "path": "part-00071-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20279582,
+    "sha256": "914c30e41a2dba92198573aee875f874976d444951416c2057e521ad992fdf94"
+  },
+  {
+    "path": "part-00072-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19978949,
+    "sha256": "47c7a7630710ae6eaac07e7c6a12596be4cc92aa644906f6ecac3d241df64f12"
+  },
+  {
+    "path": "part-00073-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20534288,
+    "sha256": "0dc62f291e97074343cfcb7a1a5c4f437352058f4a9c388ba65462606909ed0f"
+  },
+  {
+    "path": "part-00074-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20458858,
+    "sha256": "b612a4cb9ee553dc41c119ef493a667add2f9025c8a1072a88aeb1cd40c42692"
+  },
+  {
+    "path": "part-00075-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20412123,
+    "sha256": "195b99926071fffd17b4ec52424ce7699ee14a973444f15eb72230d614af14dd"
+  },
+  {
+    "path": "part-00076-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20676905,
+    "sha256": "92dfa2101229e66b6357f09e8ec08b4673189b2e0753eefbfc3f195f00c07846"
+  },
+  {
+    "path": "part-00077-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20225624,
+    "sha256": "9fae81c2dfc9343dacc6e0545587b1fb8c10c11149303e2d386e75b9bbb43d4b"
+  },
+  {
+    "path": "part-00078-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20386364,
+    "sha256": "0acc9da483139403cffbe00f203b97282d49598de7be5930a9f639c8aa7a1d7e"
+  },
+  {
+    "path": "part-00079-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19763352,
+    "sha256": "4117880c3580f92541c8f17e7fa9b7d215341c6cbab88980a3aea1d81703818a"
+  },
+  {
+    "path": "part-00080-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20535976,
+    "sha256": "9fd110b45e1a137ae1db92bb183c90b1eeec5fc4de6e0c8f27d0e2f8bf47bdac"
+  },
+  {
+    "path": "part-00081-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20038040,
+    "sha256": "9a35cc63691810c94c2a7145e11626a9639c25696968a91d82b37a471a1b740d"
+  },
+  {
+    "path": "part-00082-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20392573,
+    "sha256": "e7b879d086c3c6130abd1cd34ed910e243658129bf3224b987423ee7a16963ed"
+  },
+  {
+    "path": "part-00083-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20426629,
+    "sha256": "c1706cbff22d0d6d0b4012813cfbe33b3f9013726c8c45d7df8ec417f2430f4d"
+  },
+  {
+    "path": "part-00084-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20353374,
+    "sha256": "15d6370425406c056ef587e3c75252ae5ed23781938773f8e982530b45fa7752"
+  },
+  {
+    "path": "part-00085-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20700626,
+    "sha256": "77a0273dfcdd024a8960267937277bb916c9cc76014a6605f632616d8f3d74d7"
+  },
+  {
+    "path": "part-00086-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20485303,
+    "sha256": "1f9e26df33b1738a39e7a150bfccbb27d0c01453d39541e7c128e8f4c48bf4ec"
+  },
+  {
+    "path": "part-00087-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19731835,
+    "sha256": "e9e31fb82dbd21c290f0d952883fe96f0c23092ed49aff7203b35b1ebc0100f9"
+  },
+  {
+    "path": "part-00088-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20114421,
+    "sha256": "0afab96bcbb0963f350f825368385ca35f10fdf8ddd5bf154f0ea982a75342ce"
+  },
+  {
+    "path": "part-00089-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20847810,
+    "sha256": "ef25119565c3ad70d345bd0d120b5d41463363935342962bd4d7cd8d2ae2f699"
+  },
+  {
+    "path": "part-00090-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20210341,
+    "sha256": "35fe9f332fff725cd501c157920a3de8d5132ba233a7f9f66e57a4490018c2d5"
+  },
+  {
+    "path": "part-00091-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20327593,
+    "sha256": "a2c34b16d1574b0d926281d8c7c6c7f26fb84ecc5a2b086e60a9757098fd11a0"
+  },
+  {
+    "path": "part-00092-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20335270,
+    "sha256": "e294eda42f9d2caa3f56af626f70aa98a085f2f25465026b7dc0faae20c5e734"
+  },
+  {
+    "path": "part-00093-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20753283,
+    "sha256": "e96090b4b1dd8ea712187da53c8646ee771e66fae3c7b19cb381855245fbbe30"
+  },
+  {
+    "path": "part-00094-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20606794,
+    "sha256": "10b10a9e20b379929c011d7d8523ed5bb0f01c32c6d64cdffa1e925373cc57ae"
+  },
+  {
+    "path": "part-00095-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20070329,
+    "sha256": "92fe3a9d0a4f5eb62541cb41e6eef206b6b1da7dd6d0b506ac362c5687dd2d20"
+  },
+  {
+    "path": "part-00096-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20366600,
+    "sha256": "519315af9eb06238c3a0b2593ac25a597d30914e0ca3874781f7fb36b68f0bf3"
+  },
+  {
+    "path": "part-00097-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20474742,
+    "sha256": "f835714abc21a00e79a335433436c543665ebdade29ff7475c3c24652287f5b4"
+  },
+  {
+    "path": "part-00098-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20789562,
+    "sha256": "38726b2bb4c63178fe0eb358cc16d8d8170a3aec33f001fe9d0c58d40fcf9394"
+  },
+  {
+    "path": "part-00099-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20054999,
+    "sha256": "4f7d766ba7b05fef81462d2c66871322da26f9b2b7da27ac9429ee6b3d9d47af"
+  },
+  {
+    "path": "part-00100-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20648321,
+    "sha256": "580187bad60d014b0569c9a613dc8266c5c427e0ff72064811f9327e9dd6dacf"
+  },
+  {
+    "path": "part-00101-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20742819,
+    "sha256": "6c1587bad5c8f6cd0b38c892bf877e4289219f7319c0e41b142641282ccdd119"
+  },
+  {
+    "path": "part-00102-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20552337,
+    "sha256": "240ce0b9e2a4f918b30206b23fdc906bfa87f5d4a88300731a487edcf107ab3d"
+  },
+  {
+    "path": "part-00103-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20609092,
+    "sha256": "c2e00e660dfb7ec3db4d743bb7cc44846844560d4e6ad07fc9da530f8ccaffeb"
+  },
+  {
+    "path": "part-00104-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20078320,
+    "sha256": "5c556000f7669f7ec84362edf76c1e6ffc64b3cf742b7119255609972677277b"
+  },
+  {
+    "path": "part-00105-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20836580,
+    "sha256": "10bd756fde3dacbd2a5206569c7beabe943ad3da0808b3eef191e16f9c7d89c1"
+  },
+  {
+    "path": "part-00106-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20393325,
+    "sha256": "185b5c8a0b1055ee2a4729fceaa962fcd4d0c132553102afd77a955595bf42fe"
+  },
+  {
+    "path": "part-00107-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20603298,
+    "sha256": "4d41d9c893d55dbbb071bd22b52bb65d5348921ef2e8c36f80ee3836fc904bfb"
+  },
+  {
+    "path": "part-00108-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20288222,
+    "sha256": "3989e6670241fac94723f06c3a51596efe10a2c35d49b89850ba6d9363447511"
+  },
+  {
+    "path": "part-00109-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20186088,
+    "sha256": "a69a126d6de0c9af024dccc575a2ae985dfda7601c41d1ffcf532dfc79221c3f"
+  },
+  {
+    "path": "part-00110-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20338112,
+    "sha256": "f3eed550a51f220b48add66be2b2d4b1f1a7492af7bff0857a02beaffefac4db"
+  },
+  {
+    "path": "part-00111-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20539358,
+    "sha256": "47548f1e7e7ab07a27e8dafe537ced6b9cec642b1e4f67024ea2879db9fb5b35"
+  },
+  {
+    "path": "part-00112-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20263239,
+    "sha256": "50dedc4671c19c6d7229a94486b82f9ed208e56b744c24c8a98a5f4a910df8a8"
+  },
+  {
+    "path": "part-00113-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20068565,
+    "sha256": "00cd5245f77274a0f55d03a1183c5a580e1c3cc8d003c408739531f0eced6409"
+  },
+  {
+    "path": "part-00114-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20685723,
+    "sha256": "5e9956b003b8a97e321f98fde5651c7173590e170e05ece95a444f97f360b9d5"
+  },
+  {
+    "path": "part-00115-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20626868,
+    "sha256": "ffd4e0d4a80157ee2c77b2559dcbc8d365b6bb69a9dd1f000154b43e4e742241"
+  },
+  {
+    "path": "part-00116-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20652743,
+    "sha256": "6b1bea899e11474af43c04792165167d8ce5ac2bc4f00e368a468ed1a0e8ae4e"
+  },
+  {
+    "path": "part-00117-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20124131,
+    "sha256": "5c28420f4d516aa91c100a1785beb152a79ccf3329bfc3cdf318980ba8c27ca7"
+  },
+  {
+    "path": "part-00118-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20645414,
+    "sha256": "2d8ddc5ef5d50f6d9e17c4bb4f828fbc195454796fdaa0f04f1b484c4ea61c8a"
+  },
+  {
+    "path": "part-00119-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20586971,
+    "sha256": "99002bd82f715c8b2c9bb050ea603dbf5b957ca125e9cf56c53e32efbea626c3"
+  },
+  {
+    "path": "part-00120-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20542524,
+    "sha256": "3567a41a514850f111548503548b5b6191622e3b865300c5dc44eda5b29ba142"
+  },
+  {
+    "path": "part-00121-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20349471,
+    "sha256": "e1c0f2e925386bb57e37ee579ac59c6bb59d307185a81ed315696e12d09cae0b"
+  },
+  {
+    "path": "part-00122-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20525963,
+    "sha256": "c4036f9f4250acb0d6d9e4e2af6d23acfa51ca089584e74a08c1090d0615308d"
+  },
+  {
+    "path": "part-00123-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20274905,
+    "sha256": "e9fefb09998d1fe47fe8e72672d76b9b4e43a8c3ba643b6097d79c7c47c4ff35"
+  },
+  {
+    "path": "part-00124-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20628027,
+    "sha256": "b3cf8aebb28ae1a0c49b8042d79a3dfaf3720aa1add28a545066105fe06b4612"
+  },
+  {
+    "path": "part-00125-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20447229,
+    "sha256": "fe49e37d2f0cc768df698462adb3727e69cb67116c7c7bb80033eba207d945ef"
+  },
+  {
+    "path": "part-00126-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20386059,
+    "sha256": "7b4cd3cf571b0b7940a830f56ebecc449ddd3045b4697e19e1dcd652dd70fd5b"
+  },
+  {
+    "path": "part-00127-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20595984,
+    "sha256": "56580cfc9d22d7cb811e51ffc0a1d334c86d78101a11b3151ba2db3540a4c991"
+  },
+  {
+    "path": "part-00128-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20393800,
+    "sha256": "3fdaf969b22d5cd681c6ec5a625c69bc8bb84c9c208c539436b03929ff03742d"
+  },
+  {
+    "path": "part-00129-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20635965,
+    "sha256": "feed804ddaf5fb3d3ae42b3f285daff3c923ca182b4ebcf343edf3d8e8c3c140"
+  },
+  {
+    "path": "part-00130-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20700988,
+    "sha256": "1a3167c355ac88670f9eb7dddb5c18aefdf2698ecc070644ca73f10fb4e4dab7"
+  },
+  {
+    "path": "part-00131-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20792582,
+    "sha256": "5f8c4f96464a41adbc7733800ce87545fee6470045ff8d9cb2ec89fc71e739a8"
+  },
+  {
+    "path": "part-00132-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20607388,
+    "sha256": "83d83881eea1a0a458b99207dae3ed349827f24483ec19d27a1c50f9eb88521e"
+  },
+  {
+    "path": "part-00133-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 21033667,
+    "sha256": "9ea07776c190cff8354b605a5f23066688ef51b606e0207caf82aab1a1dc5b63"
+  },
+  {
+    "path": "part-00134-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20017277,
+    "sha256": "41ccac6f611d7d0991e1a84c4dcb5fddc4c6903e9101f5ad8879f32d1e19c5ea"
+  },
+  {
+    "path": "part-00135-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20496542,
+    "sha256": "d75c9b156803eb816d61d6a6c9d9844bb7b25684b976dc99839936127d8543da"
+  },
+  {
+    "path": "part-00136-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20465339,
+    "sha256": "2eecce3662ce81bb6885b8c951979f18b4df0b1f7b0737ca1e07bc949d1a8d6e"
+  },
+  {
+    "path": "part-00137-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20520234,
+    "sha256": "2512d82e0ce52aa34e2dfdfb6de7849c5282a19257e0de3eea671a3de4328c83"
+  },
+  {
+    "path": "part-00138-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20559759,
+    "sha256": "3724a6438f55bceb4c9e42d42085daa74f4b0d297c73ccbe7395625e6336ba78"
+  },
+  {
+    "path": "part-00139-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20270338,
+    "sha256": "fe2934e056a64875fb4056b267e48cbed2a6f4320b817f00b7738d6f6a7fc397"
+  },
+  {
+    "path": "part-00140-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20400719,
+    "sha256": "882c710b782f1b9afcd8488ca2e797818b8dc2f792211ef16ed6c86a7a801f9a"
+  },
+  {
+    "path": "part-00141-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20456350,
+    "sha256": "6a6930efd57e5e6cebb7c2355d827d42a63f96a5079056ebbc379826b80b4ac4"
+  },
+  {
+    "path": "part-00142-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20201329,
+    "sha256": "6ad32faa3c14c8f4a47749691405a4420f1a0f79cc91619571fd06d022718387"
+  },
+  {
+    "path": "part-00143-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20649217,
+    "sha256": "474aadfa8b4915c6cdb3e2909cc9a3ce95f4a17fea86addbbc31cdace4366715"
+  },
+  {
+    "path": "part-00144-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20214593,
+    "sha256": "5c994b2bddb201f8581b944827371cd4183755a54cb6753d5bea12edfdcfbc26"
+  },
+  {
+    "path": "part-00145-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20780805,
+    "sha256": "a82c129cf9a57861c52ef95475c59c146431a2843d8757d5cc49cefaf644e066"
+  },
+  {
+    "path": "part-00146-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20085591,
+    "sha256": "f6b42769d03c22705dd42b872003c72f50e2586641b860a93c392f9b118e9bc6"
+  },
+  {
+    "path": "part-00147-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20746387,
+    "sha256": "a76113584689211326ad3192428cb53555eee6090e1173e1a7f5a82d1de1f58b"
+  },
+  {
+    "path": "part-00148-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20604224,
+    "sha256": "a958815e59e8b85423e8f14bb6267ba2f28e0a641aeb74703712a416a0f57e11"
+  },
+  {
+    "path": "part-00149-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20862455,
+    "sha256": "bdfa175a7cb631d7739e61cf420d4b1efe562197decae7e086ace8273335480f"
+  },
+  {
+    "path": "part-00150-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19819461,
+    "sha256": "a8fa4c14971b228cd4f1d40673af31ad5fe224fe75314d2d65ea2d51d0b8bb4d"
+  },
+  {
+    "path": "part-00151-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20446437,
+    "sha256": "f9b02143371a9a8cabded73953227e5261fc8e633c926b3b0219a2859c01f509"
+  },
+  {
+    "path": "part-00152-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 21117411,
+    "sha256": "11a9a6da798897de33c43e7e24584a48566e47bd89a1e06dca0c192469fa6fc9"
+  },
+  {
+    "path": "part-00153-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20426534,
+    "sha256": "23d63279856ec772e692ab5985fae29867ff3617155d0ec3aad18dd3e7d93027"
+  },
+  {
+    "path": "part-00154-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20213666,
+    "sha256": "eaa18222cf66d6555e8b7787d22d07cef42ce67b2dae4af5e0699f45a350a9d6"
+  },
+  {
+    "path": "part-00155-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20312635,
+    "sha256": "7c267d8299c00c1c75668cc118066c4d1594a9e17942d1e5c1d1d071466faf54"
+  },
+  {
+    "path": "part-00156-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20491152,
+    "sha256": "8296d7a209a2982e681649602121e91e452869e14f092ae5a645c5da45777903"
+  },
+  {
+    "path": "part-00157-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20473616,
+    "sha256": "80b08c20d3741b46e39c4086c5731f8421a86b8c9d69348504f551287a0809a0"
+  },
+  {
+    "path": "part-00158-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20543797,
+    "sha256": "dbca64ef059459fc63182312d54b45b9ce84bb85dbd852587ed2cdba7a0d0a86"
+  },
+  {
+    "path": "part-00159-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20334024,
+    "sha256": "73321008b38371d05ce51f3af223d54420a8a3ab8d7f81d350f43e827f6a7a4c"
+  },
+  {
+    "path": "part-00160-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20730393,
+    "sha256": "b8d39cf95b33ad73d2a555831b0f740b368a57612bcd1bdeed396d973f5b5837"
+  },
+  {
+    "path": "part-00161-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 21004710,
+    "sha256": "79a1d6d1d01a0cf73e530f5f9749c15fea1adc6022df10515cf50308ec460a91"
+  },
+  {
+    "path": "part-00162-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20627026,
+    "sha256": "fba2b8a7b99a0accbe82f9ef3b6f3402bca958c7666984e478494b837643ca81"
+  },
+  {
+    "path": "part-00163-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20194259,
+    "sha256": "6d45864dd7d7b8ecd27202217f8856ffa3154c7819b353269622d14d17284f8e"
+  },
+  {
+    "path": "part-00164-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20217673,
+    "sha256": "c1c7a60fb95d9f061b5085ce08b98a013dcb3b84aa9b11b3026f1ec4f12feb21"
+  },
+  {
+    "path": "part-00165-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20684581,
+    "sha256": "87fcfaabce06f95e3db86aeda5e6dc8d4a15c2422041645e2aa8c8121f225c5c"
+  },
+  {
+    "path": "part-00166-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20646815,
+    "sha256": "172a21fc053ebc17403c79fd369786ed56add9efea7522c8e5b1e0208a509c5d"
+  },
+  {
+    "path": "part-00167-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20601506,
+    "sha256": "612008c613b0f565e5b1e71b92c88244a01b3e10be70dc822eea33ab26c005f3"
+  },
+  {
+    "path": "part-00168-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20708380,
+    "sha256": "8d3e7211a36ce37ae352e79ed407f42f9ba851f948c218b19000f335af2254f5"
+  },
+  {
+    "path": "part-00169-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20605949,
+    "sha256": "04ec5eb7f5588a6f3d9c929bfffbca1fa7fe49c3b3eda59285d5b411bc3c0a90"
+  },
+  {
+    "path": "part-00170-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20501526,
+    "sha256": "1703d19655f9d0cb1b05b6d6b464315e9c7c39a5452584999ee0a264654868d7"
+  },
+  {
+    "path": "part-00171-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20312392,
+    "sha256": "ea0124b16b7bc7a7fe182a30ce76d82b2ce4c52c4e6cbf0d080cbfaafbb72329"
+  },
+  {
+    "path": "part-00172-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20746091,
+    "sha256": "5730d727dd769f1dd59fb1f4a345a94eed48efb9f9dfc57cd0af52b20364cd95"
+  },
+  {
+    "path": "part-00173-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20452548,
+    "sha256": "8f591059411e1dd51720bcf7a259ffbb4f54cc3ffdd74064f4bb950d16083731"
+  },
+  {
+    "path": "part-00174-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20124125,
+    "sha256": "273fb921fbda47224d55bdb72ad5b8e4da94eac97da070db27e09df32a0d78cb"
+  },
+  {
+    "path": "part-00175-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20481929,
+    "sha256": "e1c678f4f6129b6c8764495db5a177af6cf926eefacc53bd24e149f5fbc67d3b"
+  },
+  {
+    "path": "part-00176-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20480524,
+    "sha256": "6f5c03fdb526e2f69bdc07ab6aa8702895c952d1b92684de12cd2ab210b04d48"
+  },
+  {
+    "path": "part-00177-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20616068,
+    "sha256": "cc174cba103eeaa70aeb730bcc9a278fb5521ac29bc4717bea1206f438bf90cc"
+  },
+  {
+    "path": "part-00178-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20837254,
+    "sha256": "16e6da7d84cc34529eead2f813b51ca2ad4282337e27098a24b6d58001f04dd8"
+  },
+  {
+    "path": "part-00179-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20616349,
+    "sha256": "4b5f8c62e6f5ac57d20c82fc8b2e7986882eeac5381075b25f59feb799383db5"
+  },
+  {
+    "path": "part-00180-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20493099,
+    "sha256": "f3fe45ec876996aefcbd7c40cd0118b5be9dabb90d14367c1df742a2e02b51bf"
+  },
+  {
+    "path": "part-00181-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20148797,
+    "sha256": "b29ed280e86f6540fabc1b72c8a5efa14f3dce86c3003668aaa560947c4399c5"
+  },
+  {
+    "path": "part-00182-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19765867,
+    "sha256": "105d6ee3042a1716f4f655ef39c00a91ad2932cc5542c06818239b9fc45e420b"
+  },
+  {
+    "path": "part-00183-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20391954,
+    "sha256": "fefc264aa2ceea2a998ad6362ae72fc712bb4d721665ad90c64dab81ec46cfd0"
+  },
+  {
+    "path": "part-00184-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20634306,
+    "sha256": "0befc13419e38723c2c1824ed1ea17c7e12b31205f1ceaed09de118b0beacd89"
+  },
+  {
+    "path": "part-00185-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20593123,
+    "sha256": "881df732212e1195317ff615d086d1e44ae1e8d5f4b57a98eeb9f1b695d0ebdc"
+  },
+  {
+    "path": "part-00186-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20068188,
+    "sha256": "9def7922ff1856635ad535d64129f57e36ebdd1965be7f87931b37aa33bf8cf2"
+  },
+  {
+    "path": "part-00187-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20156961,
+    "sha256": "096383452d59af8d52905622990c961c17e60cef25cdd70e9eb4e5e2aa376f5c"
+  },
+  {
+    "path": "part-00188-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20602962,
+    "sha256": "f5dc3c7645fd26d14e61bb6acc27b7ecb5f80d8e3d3d37b2193feec1f474ef73"
+  },
+  {
+    "path": "part-00189-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20451057,
+    "sha256": "f89c0976d9aaacb5d7501d518982beacc6160753ea83d47933b5b1483cd7ace4"
+  },
+  {
+    "path": "part-00190-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20503471,
+    "sha256": "ba4c2a926881325a69caa9a6838ae263bff9ac69ae3ecaad924ff57848d3634a"
+  },
+  {
+    "path": "part-00191-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20401520,
+    "sha256": "b1ede321140c86c2495f7e87fe66df8389442a0c1abbbd549558aae3fe819956"
+  },
+  {
+    "path": "part-00192-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20412162,
+    "sha256": "67cc99a63d39963f32b607bc48751d8edcd9f2979e62a529233333df4e0e7c40"
+  },
+  {
+    "path": "part-00193-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20433004,
+    "sha256": "7430ccf021e152712c29d906857fcd6abc821bd11020be75b881d774a4ce4899"
+  },
+  {
+    "path": "part-00194-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20373559,
+    "sha256": "3bd31f3e6568d536e9eaebafe5329bc25e9e6169d82ca82bcebedd1ad19c68d8"
+  },
+  {
+    "path": "part-00195-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20409608,
+    "sha256": "f6f4bb787bb1216c96946d919b01c79a884ad0589efb27ae1649912cfb11e0a3"
+  },
+  {
+    "path": "part-00196-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20170852,
+    "sha256": "7515dbc85b1e8335b715992010bc7b77baef1e3fe7e164e1da449e5b3a219e67"
+  },
+  {
+    "path": "part-00197-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20420546,
+    "sha256": "36fb1b84c081c0cd28cd1a9fbb33aead314d09c573e34202155f3db74216ad97"
+  },
+  {
+    "path": "part-00198-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19894517,
+    "sha256": "f6e8c88176250377a58a52c400b3197a7684c1a9a2da6c974573e9ff02e61f74"
+  },
+  {
+    "path": "part-00199-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20311452,
+    "sha256": "4a2ff72dc3edc09b58234e3210fe3dc250c0ed525055e410f354c029c36d0ac5"
+  },
+  {
+    "path": "part-00200-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20253049,
+    "sha256": "4c5c2fe03d5c9b64608cccb4824b43751d723a7fe46ac7c2ed33c8eccd6f011c"
+  },
+  {
+    "path": "part-00201-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20104835,
+    "sha256": "eba13e059613fbe6a431f13cd3a0507731df0e5d90651c77c69510d34b14ef11"
+  },
+  {
+    "path": "part-00202-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19930956,
+    "sha256": "7a6fd4afa59a222bda57b8cab2ca4808447761064253cb86669ea82d012edc16"
+  },
+  {
+    "path": "part-00203-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20622609,
+    "sha256": "2d780d590041e0409582c32369300b07dc5fcde2b07d21885b912da5d64391ab"
+  },
+  {
+    "path": "part-00204-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20593229,
+    "sha256": "95a1a003d343b973b4f442ffac2e5f5cab34b18643d7f4d71258fd64c008ef44"
+  },
+  {
+    "path": "part-00205-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20401278,
+    "sha256": "4e802ae644a8c1a14cd35c533615e29cfc272152ef5ea1f820c3eac972cce0da"
+  },
+  {
+    "path": "part-00206-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20396334,
+    "sha256": "bbbd409ea03e3aff089a61aa6265c79b69d0c439c986c3391d43d8b6d89ef776"
+  },
+  {
+    "path": "part-00207-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20231145,
+    "sha256": "7b11dda3dc95c956fd56c6937c34abea51c2fd1c3846a9c77906325266492246"
+  },
+  {
+    "path": "part-00208-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20932956,
+    "sha256": "318b20888abbbe1ee4a4f2725912376a6d23b372bd6b9596c6cc14a9f618db33"
+  },
+  {
+    "path": "part-00209-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20278500,
+    "sha256": "0213b6d7da2c1ffd3a5e191f21a97af0ae96c2438939acc35366f6165fc5b60e"
+  },
+  {
+    "path": "part-00210-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20478861,
+    "sha256": "d2e2f1d9211ef6709033177d96c973272b0de90a508a545498f3f6181bfc3609"
+  },
+  {
+    "path": "part-00211-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20381876,
+    "sha256": "69486c279ffc7e18957d7c89c59fd6f73c3d3f10c730c95bbd93d39b3e07e03e"
+  },
+  {
+    "path": "part-00212-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20501944,
+    "sha256": "1161335c043bef338b0619f5033a3e85e6326226940a318e3a4d9d8e3d50c472"
+  },
+  {
+    "path": "part-00213-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20301475,
+    "sha256": "3a259a9f1b7c49ca5a27d75b59f91443088be04ba0db95d34f80c42ee9049681"
+  },
+  {
+    "path": "part-00214-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20615315,
+    "sha256": "b6447cc42a5ad771272c13aa8f123a52a384532f86e95721652afafdee77d5f9"
+  },
+  {
+    "path": "part-00215-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20357075,
+    "sha256": "2f4f7f3c8e21de57436be9967cee172e9e244ede77520e537cf0d696c40bf47a"
+  },
+  {
+    "path": "part-00216-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20373479,
+    "sha256": "fae851153bea0a3cd9f66c81ebf7609121c7ba7ab01730247875f290509cce48"
+  },
+  {
+    "path": "part-00217-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20086116,
+    "sha256": "91310e22cba8d624ef42e65cd37cbf27f91272f0d690ab82e5c13f27b9e99e49"
+  },
+  {
+    "path": "part-00218-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20456789,
+    "sha256": "378488f037e58cf7475e4a3a88e07973f3a5be9f2d3629809b09e3f8215208b1"
+  },
+  {
+    "path": "part-00219-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20087638,
+    "sha256": "b7ffbef9816ef2e8d386c3310d55c603b492dca3974bd643a27e7bea3cbe8881"
+  },
+  {
+    "path": "part-00220-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19973366,
+    "sha256": "b7abbe10bb34da1414eaa9f0ae51c185844f2a8141cee3a24c0ad19d4adeb12b"
+  },
+  {
+    "path": "part-00221-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20483595,
+    "sha256": "b1d82650ad283ec0de9804e81add102a4c6cb14ea10829be49b2f009523f79e6"
+  },
+  {
+    "path": "part-00222-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20628917,
+    "sha256": "c5083b22af188cfb0cac1cecec330b44574a4fc4dec36fb21a53d2c5b2c4aceb"
+  },
+  {
+    "path": "part-00223-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20014191,
+    "sha256": "7e88ff32f8d3e149ee08958f6338ec831092391eca74e9926214e8fa63d525ca"
+  },
+  {
+    "path": "part-00224-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20495201,
+    "sha256": "f6faf158332cc631e3ff2f4ed622bffe1c2db8afcbfe8f71302a6c4978aac288"
+  },
+  {
+    "path": "part-00225-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20774669,
+    "sha256": "0fe83fa7fb092bc87e2f78a46da6e4d3f6607951bca97316e2c2cdf756d7f9a5"
+  },
+  {
+    "path": "part-00226-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20145588,
+    "sha256": "93189b768a86fef118f93f9b1e42ac4a4e2a779e2651cdaf7e4174eb0e1f2a2b"
+  },
+  {
+    "path": "part-00227-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20462923,
+    "sha256": "b0aac373c5b3251a4adda2f2a06599beba7043dad2d36f2d0b050d28a99392bb"
+  },
+  {
+    "path": "part-00228-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20249119,
+    "sha256": "127f35510bffd70f499b9325b7808c3b0aa03bed76432c3c252ce73460c010de"
+  },
+  {
+    "path": "part-00229-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20665424,
+    "sha256": "18229d58ad8a4f5e6132f518598e2631e65f1467c85d87fc79d211a13f62d3bb"
+  },
+  {
+    "path": "part-00230-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20541056,
+    "sha256": "228ed2d457b0067932ffce162f5559a5e8ade5594c0ebd410c21570cc512e916"
+  },
+  {
+    "path": "part-00231-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20747348,
+    "sha256": "69a93b02abfe55a4f1e2289c1ee0ebe54055283602dac48edbc5dcbaac562067"
+  },
+  {
+    "path": "part-00232-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20513289,
+    "sha256": "c30d2202b1377d4aaab977c578916a78edd510ea1c219e5893aa4b2f44195c32"
+  },
+  {
+    "path": "part-00233-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20816373,
+    "sha256": "2818d80666360feccb2dc434d45f72052b19d3d19da5923c3350256d59c90458"
+  },
+  {
+    "path": "part-00234-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20172977,
+    "sha256": "74353920a2464973027566c66eea0ee2f336fb147d9dfbee1ff82dd5a7f0ebc8"
+  },
+  {
+    "path": "part-00235-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20306742,
+    "sha256": "cf42ce082e15468ebfd35ca1a9385e63071a234e8afedc67b57820e3270c8586"
+  },
+  {
+    "path": "part-00236-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20332456,
+    "sha256": "c859d5715f4c8a843c86f0ebfbacc9f7115d0278a8c1e929755e63884d488c90"
+  },
+  {
+    "path": "part-00237-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20261202,
+    "sha256": "6f109779b95c765e4b5ce9a1d5b8d27684d55ea736a8542fd76a281d4ff97571"
+  },
+  {
+    "path": "part-00238-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20466387,
+    "sha256": "d82f45c5fe4db31651f4aed9f452f507084fb1cd1691e0e3456bf491b84da754"
+  },
+  {
+    "path": "part-00239-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20383299,
+    "sha256": "10ad5f1bee723cd2a8d1353e37d286faff8dfd38d74b2e9e26b56552eb61c672"
+  },
+  {
+    "path": "part-00240-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20378554,
+    "sha256": "08944daacb1d97284981a1eb91d066df298ab9d69b538344699f63f9b18fe59a"
+  },
+  {
+    "path": "part-00241-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20746319,
+    "sha256": "68d1ba4efac03081f37cd63b6c4eaf0ed10ed44000270a4923a97c5d8aa91523"
+  },
+  {
+    "path": "part-00242-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20757284,
+    "sha256": "d9368d5d1db4bc90eeff4990c19cf82f10206d792d2a20241b55e00eefcb554e"
+  },
+  {
+    "path": "part-00243-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20463337,
+    "sha256": "15506666e9cc5a932a0184eea46569d982fc04d0a645fd63bd0258cb7eb57989"
+  },
+  {
+    "path": "part-00244-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20798444,
+    "sha256": "4789fcb518b4004e877ecdbd3ec21ca04e90c70a86c7d14d867db1f4a153795f"
+  },
+  {
+    "path": "part-00245-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20975209,
+    "sha256": "b26bfe1537c3bb7a6eae6a44178165b6f30b7b9e6c1fe201acfb5b2eb97f2d41"
+  },
+  {
+    "path": "part-00246-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20419797,
+    "sha256": "a626b67e57fb70f7ebadcf3b08e1cc377545f60b4e0883a461d7180edf3dfd08"
+  },
+  {
+    "path": "part-00247-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20696063,
+    "sha256": "3bf1ec979b370b7c8076b15fd0e6985b8ac68e5370e6920f3c22fff5d455176f"
+  },
+  {
+    "path": "part-00248-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20420062,
+    "sha256": "e1f199c18b9370b53b1744d00b11011d42aee1b00c9b29d55bfecb18af768d8c"
+  },
+  {
+    "path": "part-00249-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19926788,
+    "sha256": "0b304e6615cbba21eec5cc37b9d31cd8e8d709b78a1d731110ad708fe6b9e1e2"
+  },
+  {
+    "path": "part-00250-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20721514,
+    "sha256": "f4f724c8ba75e2b1187a148d4b8e11769111a2d55fede668f5498f8cb05dd7ce"
+  },
+  {
+    "path": "part-00251-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20555769,
+    "sha256": "89c699c978e7070be2f518cbea2994e06a0d6b6617be2adfb38e912eae9673d8"
+  },
+  {
+    "path": "part-00252-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20204961,
+    "sha256": "d7f0a7f7e027defff33514852ea112cd00d2efdb4de153df14dccd46985fa0de"
+  },
+  {
+    "path": "part-00253-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20521299,
+    "sha256": "dbb7b960b06de43739edca93236b30ef270a8f77b4f69d4dfa55dabf7399dd99"
+  },
+  {
+    "path": "part-00254-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20560980,
+    "sha256": "fb574f9ed8b03749f852558bb81d0412ffca00e0ce88de0af23f0efc6b93075b"
+  },
+  {
+    "path": "part-00255-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20554427,
+    "sha256": "b6bbe26cffb53e1d553061836db27bed3009d6a8137da62d48e0b4d876b78b9f"
+  },
+  {
+    "path": "part-00256-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20451925,
+    "sha256": "931bdd7ad183b1ff2f8447260d62193893d7ccecbde943c139a868b7b79f4335"
+  },
+  {
+    "path": "part-00257-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20161589,
+    "sha256": "268e1eff1743ede2cde292a81ba3169b6ae275695d6f350c4db0ec740f29d087"
+  },
+  {
+    "path": "part-00258-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20639909,
+    "sha256": "7e2e8298479b587b433080a6e75a79ea395d760c23eb8c8c040ec1002b06eac8"
+  },
+  {
+    "path": "part-00259-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20464787,
+    "sha256": "2d0406fb3017d2e3721e0cc076ba1a9b8460d153fe4ba47c3347a38ee2dfa351"
+  },
+  {
+    "path": "part-00260-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20596168,
+    "sha256": "73721e004ae5faa591d5082d1228a3d72883212db1542b9e1275c1192b096537"
+  },
+  {
+    "path": "part-00261-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20434082,
+    "sha256": "a16539b18e8cdc223bb34165043c4e5ab65741c5b36a7057b6bc0fc37277f545"
+  },
+  {
+    "path": "part-00262-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20551426,
+    "sha256": "7c289bd49d6c6906f9c751845ac85e22da9e42c28538a6b66ab360e8c5e7fe93"
+  },
+  {
+    "path": "part-00263-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20307681,
+    "sha256": "dad12732074c58ba02d50c29fedc1f0bbb414706004400fb4acb7b269211182d"
+  },
+  {
+    "path": "part-00264-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20571802,
+    "sha256": "3e40d6d395405f37da860e233a3e69f1e9e9ec18ee67bc9654256ab89349f614"
+  },
+  {
+    "path": "part-00265-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20118497,
+    "sha256": "c0e3993a8ddb1a6734adc573eebba74000e89a8b9c8a0fb82b453bae1243c066"
+  },
+  {
+    "path": "part-00266-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20441839,
+    "sha256": "f46a2b7c4ed782b00c1ad126b1d3e53900b41dae18baeb907062b8c4626237c1"
+  },
+  {
+    "path": "part-00267-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20570289,
+    "sha256": "90c8eb3226682a4dd8853e1abb749f755b799087d8ab9226cbe1ccf531fe4355"
+  },
+  {
+    "path": "part-00268-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20908121,
+    "sha256": "5f4aac00d77e11abe76b5b3217eaf510eb8b3ce472c580daa4f4af03751b52e2"
+  },
+  {
+    "path": "part-00269-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20254605,
+    "sha256": "8d0a4a419141c133148bd9f8d672ab5a69d0addf27d0fed80853480cfc81c640"
+  },
+  {
+    "path": "part-00270-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20547779,
+    "sha256": "1ac6ef2fb9651c215b818befabc12d5867e52a81f5efe9201033d3c9a236409c"
+  },
+  {
+    "path": "part-00271-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20869750,
+    "sha256": "047f5b43c2ad20136c90e6e24d181baaba691d00fc456ccd61d45d9ae4c91b74"
+  },
+  {
+    "path": "part-00272-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20243449,
+    "sha256": "d1d86c0fe65334b88891e7e19d734649767397e7e023d87fe6f63562ff3b9a63"
+  },
+  {
+    "path": "part-00273-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19907370,
+    "sha256": "a263e8202cc939d0a6d55fecd7051cdab1a0bc0682807afc62c61424d87ebc9e"
+  },
+  {
+    "path": "part-00274-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20340541,
+    "sha256": "44551f1914b22f4c27eab21f4b89186ed44d11f28396a7ceaebcbad6e423dc2d"
+  },
+  {
+    "path": "part-00275-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20459447,
+    "sha256": "344b5a2c63d025bbf61395602ce5d1b73b450fa1a8e1a865b5ba29ce8da856be"
+  },
+  {
+    "path": "part-00276-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20196005,
+    "sha256": "db76ad0c1d8ae805e07740af2719e2b2d12667330e2203c0ac42db66fae8724a"
+  },
+  {
+    "path": "part-00277-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20490422,
+    "sha256": "b7355d9a51c4f8528eeffac140d08763fb74c5eee1660315e64d17d4875796be"
+  },
+  {
+    "path": "part-00278-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20378167,
+    "sha256": "f668993e798d75b6cb67472f276fdf6c44a190529a39ba793768ab36935c4cfd"
+  },
+  {
+    "path": "part-00279-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20398675,
+    "sha256": "f0e2bd6332111737b62bf1bc53ab14196951ac4f6c3b82dd2fca517d841689f7"
+  },
+  {
+    "path": "part-00280-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20187674,
+    "sha256": "e94d25b7cd86cffb0ed3bd8599b624a47a64f5772605ecc5a8ac2d61b6d4c0dc"
+  },
+  {
+    "path": "part-00281-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20647315,
+    "sha256": "b6e76d45ab322476dc09734457296e28e6e71dc03e79334edd2c7c718bef4712"
+  },
+  {
+    "path": "part-00282-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20514874,
+    "sha256": "8521a8bc76252e4b6d8278ca8ee395be053e5c5b6e6f372d9339beeb1dbc7831"
+  },
+  {
+    "path": "part-00283-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20513655,
+    "sha256": "0c3270f88e349b5165450dd5b1b9db75ece857ff4ffb80c781b1faa1c7e5c305"
+  },
+  {
+    "path": "part-00284-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20415857,
+    "sha256": "1535c48ec4b678c6f216bf32c73a116ca049f2caadea542a8bedf562501b6554"
+  },
+  {
+    "path": "part-00285-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20459512,
+    "sha256": "189c14acc20f8f499b8f5136885f96a17738f610cede7c06ee589d96ea1d750f"
+  },
+  {
+    "path": "part-00286-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20385719,
+    "sha256": "242fdd043f892f62a09a2ecb45417afc2e3bfb4d38401bc050a4afced3d4baa3"
+  },
+  {
+    "path": "part-00287-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20315944,
+    "sha256": "8d329e3cbc30722ff71a8747adc43480f713b420fa1a21e6fe270e838373e0c3"
+  },
+  {
+    "path": "part-00288-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20773652,
+    "sha256": "8dcd4e558121ce4b6e072ecc1edf2a4a80264afb5622c63ae69ab627a0a08625"
+  },
+  {
+    "path": "part-00289-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20086240,
+    "sha256": "6240d13be464856af51311194fa511b7b15e4956aac0b481b2f183f9f9e28de7"
+  },
+  {
+    "path": "part-00290-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20067930,
+    "sha256": "b8e452805b71e511553679282d2fd13b4b9427b46e2866769e53c6eb470ffc65"
+  },
+  {
+    "path": "part-00291-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20109752,
+    "sha256": "c3c19575f05f57867583e38aa5567bb8a8f099e1c80f846e2266f644fedbf607"
+  },
+  {
+    "path": "part-00292-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20787812,
+    "sha256": "697ffdda6382f848045f7039152bf16d856bdc5e5b5ac14f758917dfea17ea5f"
+  },
+  {
+    "path": "part-00293-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20355094,
+    "sha256": "cb0f22f952a35b0a5a358186d181c8f8d9b14cc14429d524e47578a600ffe13b"
+  },
+  {
+    "path": "part-00294-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19611686,
+    "sha256": "2a8c6995c0efc31e93a815e8f84b74311843c0b40a7530cb076678e7d60da47b"
+  },
+  {
+    "path": "part-00295-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20059130,
+    "sha256": "293e4025f96e9a28f5372abbc5131ca80a65334b2592dac3bc61c34097065c3d"
+  },
+  {
+    "path": "part-00296-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20288260,
+    "sha256": "af7c4de13d5259fc63df2d261091dffe165a1554ba0d16144927e1ac6e4589aa"
+  },
+  {
+    "path": "part-00297-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20416828,
+    "sha256": "3fdaa52df87f3fba67c4134be577104a312ec75dd3231b2daf1f9f02ea3c8532"
+  },
+  {
+    "path": "part-00298-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20206312,
+    "sha256": "7fa3e602c43c872a1fda904940e1625f4faf5075b470097856608829d58c58e0"
+  },
+  {
+    "path": "part-00299-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20626711,
+    "sha256": "639be0c8ae0315f380070e3d70f1d20b875695399c336cca1f90b3c9311f57a6"
+  },
+  {
+    "path": "part-00300-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20432300,
+    "sha256": "3919ab7087aaf145f1c05795498af1b67feea4dbd5c19b0723fcbc3d103b93ad"
+  },
+  {
+    "path": "part-00301-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20257688,
+    "sha256": "b577ee8ff1784dcfefcebddfb1dbe9774ccaf12c5d981003fe00b18fc60661a7"
+  },
+  {
+    "path": "part-00302-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20085664,
+    "sha256": "81f712fc7490e14290dc62d3eb2bf77e5e223c213a01a03d3f5f51746eb40ff6"
+  },
+  {
+    "path": "part-00303-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20254165,
+    "sha256": "9383eadebad2b7c847e33ce9d31a82d812e8e29ee336db583f03f3329f96d924"
+  },
+  {
+    "path": "part-00304-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19924052,
+    "sha256": "61f19260d4540e94eb3b6b40292d436785550e23d44980e40a9c3c0a4301703f"
+  },
+  {
+    "path": "part-00305-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20448117,
+    "sha256": "b1aa0e0a016d12f1627ebf2216ccac5e25982c95866b99b8dd45ed1c6d50723d"
+  },
+  {
+    "path": "part-00306-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20456946,
+    "sha256": "ac5d26848305af3c88e45e1d439d11d4413d1b7ec6c724fc3ebc99b2627a9007"
+  },
+  {
+    "path": "part-00307-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20160292,
+    "sha256": "a12a365c2faa36aca80d9cb4cb08de922714976f35a11fc5b9973e9484881b28"
+  },
+  {
+    "path": "part-00308-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19848100,
+    "sha256": "80bae710f937797b7fa2f307da5bd24357b30aef9c04af3cd4baf04be4031660"
+  },
+  {
+    "path": "part-00309-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20469216,
+    "sha256": "4ff40d5d8d2d6bee98b5150acae5bb0eb1634a33216d9b87697dccaf68f63b1a"
+  },
+  {
+    "path": "part-00310-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20272832,
+    "sha256": "8e4b5aa81213451062efb3372ecf1b311250f19602b2e897803a3870efc99324"
+  },
+  {
+    "path": "part-00311-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20342300,
+    "sha256": "cadb88ee95ec57557b6870b8821155f852736b1d1e5246274d6f94510314ce2c"
+  },
+  {
+    "path": "part-00312-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20183819,
+    "sha256": "da50ad400e0216864d44e11bf97604706933f32b60ec3a9ac19af6b19d6c2f68"
+  },
+  {
+    "path": "part-00313-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20441291,
+    "sha256": "0dc094b72214a6ad831a8c105a7b8fe9c0e6776a103ca307bc9d2e443114ac13"
+  },
+  {
+    "path": "part-00314-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20615836,
+    "sha256": "2230b756e7ca030059f5d1dbaf52d3879223da6c819c8eb08ebc0ea5fa9cc88e"
+  },
+  {
+    "path": "part-00315-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20931655,
+    "sha256": "5f2d4c1d73cbc24691088e9d579d8f8b60e64b5906c3ba9aaf48ef77736a1e49"
+  },
+  {
+    "path": "part-00316-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20051747,
+    "sha256": "6178b9eebee1be0090c4a0caff61669ba7e85a37c1fc1e15b9d6b534516213d2"
+  },
+  {
+    "path": "part-00317-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20377415,
+    "sha256": "b10a64c865816dea4d10ee48468b7e1e1aaf8fa6d920a7afbc7003f4adc4984b"
+  },
+  {
+    "path": "part-00318-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20539226,
+    "sha256": "dcb3b7b5dad85634a0c2a225c19baa9c2ceb1323dd4e02cba20cfc926b3de5f5"
+  },
+  {
+    "path": "part-00319-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19995778,
+    "sha256": "6e48c0279049aa16a5d7b330cc889844cdf77e9c6d7dcbd8679d509a255bd1c6"
+  },
+  {
+    "path": "part-00320-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20322322,
+    "sha256": "1268852282bd64ee4a12b9db60dbfe9f1b55276f22dbbe4b5b12b2b3b45cf156"
+  },
+  {
+    "path": "part-00321-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20377653,
+    "sha256": "421464d8d9cba6d66e201d0ad991f7da5bd4e4088af05c51434828d6f504491f"
+  },
+  {
+    "path": "part-00322-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20666807,
+    "sha256": "115267729813d460193ab2ee85892c453cc10f0df1827f7a0417185ec252b4f3"
+  },
+  {
+    "path": "part-00323-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20311650,
+    "sha256": "ad2c148c920b67f92890b22aa852445d88cbe1640d43a211f4274061ba8ff072"
+  },
+  {
+    "path": "part-00324-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20559610,
+    "sha256": "6e130870c08bd7a29c33f8032a077904ee537cfcc6c4769d47df0a59524c7ef2"
+  },
+  {
+    "path": "part-00325-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20312884,
+    "sha256": "91509102db84bc2e6967c9c7b36be8725e379d49300ecc4e1fcd67fe37c3cb1d"
+  },
+  {
+    "path": "part-00326-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20360952,
+    "sha256": "e2b86c4d243b78c353108738a3bd4f8118ec4ee1be80d3f5cc826ca88b892cdc"
+  },
+  {
+    "path": "part-00327-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20719318,
+    "sha256": "eab991daaeb37c92885f4191ff3c547d79cae08cc8c43c88619956e51ba49793"
+  },
+  {
+    "path": "part-00328-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20253418,
+    "sha256": "aebc7ad48d09f6e048f2c7562e81810e7fbfb36f2346202712a45f46757455d5"
+  },
+  {
+    "path": "part-00329-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19890109,
+    "sha256": "415faab7791cf0ada7c2e726e2dd74e6b3be10e9f9bc82067ab13cea45762fc9"
+  },
+  {
+    "path": "part-00330-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20124775,
+    "sha256": "5c0edd18381c0f9fa6854f66052cab975c26d7128b0691b20956369ad9f16566"
+  },
+  {
+    "path": "part-00331-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20301542,
+    "sha256": "b57af8771a211541872a47cb01e5e65fd99eb6f1456ba4d4c771b8978889ce4e"
+  },
+  {
+    "path": "part-00332-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20529681,
+    "sha256": "c85dab1a31b0bc6ffd8239c873ea14bd3040c4d1658c94571fdad11acdf2fa9a"
+  },
+  {
+    "path": "part-00333-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20641746,
+    "sha256": "bb70d364b4f1bd57e4dc9cec33f6707b5bd620b88b8c0e6b6832e7f97683464f"
+  },
+  {
+    "path": "part-00334-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20380287,
+    "sha256": "04124897be114e19848eef44a474aa3ba4ad40762b7c726e1bbf888e2eeaf758"
+  },
+  {
+    "path": "part-00335-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20320729,
+    "sha256": "5aa4d707db7ca318e66c1508c654e83dad84b4472a34aa001266df9edc4bef5b"
+  },
+  {
+    "path": "part-00336-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20173345,
+    "sha256": "7421cdd045d3899e29e42d5cea9d3354e5d089be667dd84300ed86aa54aae9de"
+  },
+  {
+    "path": "part-00337-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20420852,
+    "sha256": "726e4d29c82f8fba049b5befeecfbffdd9eb5bd5d4274bb9fbdc1ee66889deb6"
+  },
+  {
+    "path": "part-00338-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20187979,
+    "sha256": "ccc2c0c88417eedda339bdee37aa2cf40466fd2b9a592a5d3b368a0094a51e80"
+  },
+  {
+    "path": "part-00339-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20433758,
+    "sha256": "6d1654d69b6267629e0ba94128406b42894104d2de1dd23895c9fd619fca4e96"
+  },
+  {
+    "path": "part-00340-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20454298,
+    "sha256": "71c9cd74fd942c32e451d0d66eea0c788d6203e676cccb94c73b2d2026ae998a"
+  },
+  {
+    "path": "part-00341-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20412686,
+    "sha256": "3c466fd6a9fe07645a4c3b3a436329e15d52d148019d7feac76d6e061c0ecd09"
+  },
+  {
+    "path": "part-00342-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20349740,
+    "sha256": "10d931a3243bca24bc5c675ca15e53aeed7031e89090c313f0bc6ca8cb7828e2"
+  },
+  {
+    "path": "part-00343-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20282424,
+    "sha256": "2077f3e45be94196c6ec8598cbbb4e7c8b03e9e59029bae873a52f9ec647e82d"
+  },
+  {
+    "path": "part-00344-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19981565,
+    "sha256": "df710a5c369f825dba8083e8e029ac4a472017f76bbba424e1c6a5da329d2173"
+  },
+  {
+    "path": "part-00345-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20564944,
+    "sha256": "c5413464628a3e1b60ddd35fb37a9b751655ae14749000ffb911536ea42ee6d9"
+  },
+  {
+    "path": "part-00346-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20411028,
+    "sha256": "a3a68961ff0b5dcd472f5218b8cb8e543b0dfbc5ae704f04aecb851a6257f91d"
+  },
+  {
+    "path": "part-00347-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20127027,
+    "sha256": "f060b0915dfd18ae5d1b91a94cf3dc073f268743a228c994b2e29eef08e7e702"
+  },
+  {
+    "path": "part-00348-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20267831,
+    "sha256": "6ad80bcb5e967209b19d2d8ec68492ed66586607a861daf4ef745f3cba1440e9"
+  },
+  {
+    "path": "part-00349-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20735511,
+    "sha256": "8e7dc5db01c5503c7546a5be301055aea8bac49e46b8373da7dfd0b19a01cd65"
+  },
+  {
+    "path": "part-00350-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20445527,
+    "sha256": "beaaddfb640076994bed3ef01d1b452e4e554cc9638a18c720a25e02090a0220"
+  },
+  {
+    "path": "part-00351-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20403832,
+    "sha256": "0bc217aed39158553213d28984b6b595dbd1a40b9b626d74cde0b1cf29843552"
+  },
+  {
+    "path": "part-00352-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20271995,
+    "sha256": "17ee209435d42a48f15b673ffbb6519b88dd37e3c517eb30886bb9fed90fbce3"
+  },
+  {
+    "path": "part-00353-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20508675,
+    "sha256": "c2423844852aec104c73f0ea5607c8544b3f7b68a21382a1d3fa3f4ebedb0882"
+  },
+  {
+    "path": "part-00354-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20333044,
+    "sha256": "a38e6d8fe9d6dd4a070bd5569f92f6154ed35fa17f6933ceac606f108da29286"
+  },
+  {
+    "path": "part-00355-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19965324,
+    "sha256": "bf581d29a6c1a7e58134c4712e158ef384a5bf7941f6fdfb4f7e48c84eafbe74"
+  },
+  {
+    "path": "part-00356-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20446187,
+    "sha256": "32ac38e05281c79b61dd688592406118890d3c745eda1da9eb851cd319f88b89"
+  },
+  {
+    "path": "part-00357-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20109653,
+    "sha256": "f21f2f415919302e09320e8c2f0f0b7f67075888c2cbe585a1cc08a62d98f468"
+  },
+  {
+    "path": "part-00358-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20213084,
+    "sha256": "7b1a4993ad8f9dc1c0339dc2fd6713a2fedc02265d870484a5b635829207f015"
+  },
+  {
+    "path": "part-00359-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20239408,
+    "sha256": "b59d5b58b8d45fccb5811adc80e791302a29acdcda29b9797c2600baf89f803f"
+  },
+  {
+    "path": "part-00360-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20589876,
+    "sha256": "a41ff16f6dc474d45ddc554432f692f813ecc9f9a73cef102e106551a57e87c6"
+  },
+  {
+    "path": "part-00361-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20379782,
+    "sha256": "3cd61fdd4836bdab81ba7b19a2cdf9c0126f1bf099e3e72d061ef90513f3e247"
+  },
+  {
+    "path": "part-00362-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20354117,
+    "sha256": "9d5045b67b927c1f294a9cfa0d77c39b2f292e687f11ff01e767482bc2dbb4de"
+  },
+  {
+    "path": "part-00363-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20449602,
+    "sha256": "d82e402eca6fde41199d075c9b6092fe220281ca2ea452e9c26c9714f17054e0"
+  },
+  {
+    "path": "part-00364-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20793243,
+    "sha256": "7b9c9b8ca4bfd3ccc369b619a4c8fb70b1cae2831b6daeba0a7046ab9441cb59"
+  },
+  {
+    "path": "part-00365-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20678553,
+    "sha256": "23afbb3e6b6811d4fb3aa97b3aa0b9df29cb4129a695ef88d9ef98d20c446bf0"
+  },
+  {
+    "path": "part-00366-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20143377,
+    "sha256": "d2540a9f0aa62e18745917e3cda0e1be582ed017d866481bf86752bb542235fa"
+  },
+  {
+    "path": "part-00367-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20681385,
+    "sha256": "09b380d6e1a2e5ca495211066c0ece86867a075c9b907ba4dc5a492c57e8d9d8"
+  },
+  {
+    "path": "part-00368-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20687315,
+    "sha256": "a5a57b3ff28a94b2a1859057e343b0d2ed433ee9b84f5eae0eff9ed168746274"
+  },
+  {
+    "path": "part-00369-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20118708,
+    "sha256": "14ea4e36deee142c96e7da6acca4562c2aec0d0cb0d70fd75cb987e6dffb8530"
+  },
+  {
+    "path": "part-00370-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20283914,
+    "sha256": "b66e561c45ca2093adf061fc30eec13034ee6a7618b8a8f6be8e7b4d706b1630"
+  },
+  {
+    "path": "part-00371-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20339659,
+    "sha256": "edbbeed3f8a73f1128e4dc6818697d282e9e066a4cec9f26130860d0d5aaefa1"
+  },
+  {
+    "path": "part-00372-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20428905,
+    "sha256": "da3fa078226c7e329d89f233c47da9339b166d294e934c31e95f5957e1327834"
+  },
+  {
+    "path": "part-00373-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20378941,
+    "sha256": "c2fc5bc553ddd2a383cd7d34418346451025c914d7e71ab7c62432ceefc2d55f"
+  },
+  {
+    "path": "part-00374-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20364803,
+    "sha256": "c52ecfdfe8844c6be98de1208c6c0e3b6afde2103f63e7b23160c9f7c67fefcd"
+  },
+  {
+    "path": "part-00375-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20391519,
+    "sha256": "b8ed947fa62aa1fe2c7e326d79f0c37bae1d5f588a7b4c22db4f040af71f1d0f"
+  },
+  {
+    "path": "part-00376-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20137615,
+    "sha256": "c81bf79a684840d9780484228f8a6358f73a1d62c4602d73144343409f442ca9"
+  },
+  {
+    "path": "part-00377-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20879856,
+    "sha256": "73cc8cba8ea49581f762c2b7be4757a0905eabd42d914e3a4df90d7782973e97"
+  },
+  {
+    "path": "part-00378-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20127173,
+    "sha256": "72670ebe582ddc9a1dbde1259170f58755a9d85fb87f9298b27f5ec63ced75cd"
+  },
+  {
+    "path": "part-00379-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20122165,
+    "sha256": "5e0bcc53f85ba109c96be70f46be540b08232398b1f1a5fef86b72a121fe86e1"
+  },
+  {
+    "path": "part-00380-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20716901,
+    "sha256": "27a40671c3727341692cdc8c831eca28b05119c83f682e36dc44ebc480434fb4"
+  },
+  {
+    "path": "part-00381-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20407553,
+    "sha256": "1594bc16f023821d6850204935700a11d7d8b75a809c7aa000bef3b4740a01c9"
+  },
+  {
+    "path": "part-00382-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20196138,
+    "sha256": "74ac257d98af169eceb6f03fe64e23b068d54370fc976f8d2113a25cf8313f4c"
+  },
+  {
+    "path": "part-00383-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20654589,
+    "sha256": "a4190e5ec19f9b7782136c3ca0f1757928d3ce922ad2e8447edabacb07c60d63"
+  },
+  {
+    "path": "part-00384-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20676857,
+    "sha256": "e285ffe7d69f9a357526d296e63138012fdacbb53f74f7c029acdbcfdf383980"
+  },
+  {
+    "path": "part-00385-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20744584,
+    "sha256": "eaa5556d4a275f215f195d484590c271be25bd433282fb54529d5ef2c9adb070"
+  },
+  {
+    "path": "part-00386-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20400478,
+    "sha256": "21e91c6b8e439bff5eea017028c4fbb81733ebc627237c42822ee49800281772"
+  },
+  {
+    "path": "part-00387-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20727191,
+    "sha256": "afa25cd25725d5a0099e0b0d1eda4a2300a9b43f2e1a1aacb1c1a12d0dcf6608"
+  },
+  {
+    "path": "part-00388-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20241135,
+    "sha256": "95b533f760d7d882ab8c2a2ffa5c70dccdd0921357923baa599ef13a8ec65041"
+  },
+  {
+    "path": "part-00389-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20948943,
+    "sha256": "dc6e92a16c237b1693aa544d27283429fcb3861b6e0212eb26779705443a7107"
+  },
+  {
+    "path": "part-00390-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20130360,
+    "sha256": "60fb858bd5c9e0762670d0409fdb7d28633aeabdccfac28c95d8cc22e7e04f0c"
+  },
+  {
+    "path": "part-00391-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20330017,
+    "sha256": "5dca12ad9e5f0e8fe0d48a222c3bb691712c637f7a73235ef148bf19e46ed1c7"
+  },
+  {
+    "path": "part-00392-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20734240,
+    "sha256": "026712b96c3de05f1362d0f5c2ed2cfe96a81140166169522a58cd55b0cc2be6"
+  },
+  {
+    "path": "part-00393-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20536891,
+    "sha256": "c1989b0c95e59a49193dec9c55dd528d598d7ba220d40ac08534e41addda0b08"
+  },
+  {
+    "path": "part-00394-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20106218,
+    "sha256": "7ce3ccd9e593197c535d05d5c8c9db74c4a937bc5c03beaa272424e5ca69e704"
+  },
+  {
+    "path": "part-00395-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20432981,
+    "sha256": "113b21f08904615237910a9d582450757e101152c9a74d6f9c8e8ee0e5f5b276"
+  },
+  {
+    "path": "part-00396-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20640720,
+    "sha256": "6cac19fa07412af025d0f7415329a81da8369c685b443affeaa24a4e13a3ae02"
+  },
+  {
+    "path": "part-00397-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20855954,
+    "sha256": "716ed187ba0c0d383daa440c336fa3fc8f6eeb0c7c238ac33d4826e724d0c340"
+  },
+  {
+    "path": "part-00398-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20096100,
+    "sha256": "2533685bb0a62790249b405a3b69b86d46a333df22c5f65895597138c900578e"
+  },
+  {
+    "path": "part-00399-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20048279,
+    "sha256": "5305400ecfdb760cf8c73d1cf8b8c7d9794b24b7c5c3b9ad6c982229e4910210"
+  },
+  {
+    "path": "part-00400-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20702439,
+    "sha256": "53e447a346947469326314de864cb4577a47902b3bb3503b266ade4a360e3e4d"
+  },
+  {
+    "path": "part-00401-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20304123,
+    "sha256": "dd63927373ee8fda53d9500a65202cc3531b1272e098321b220dc6ad295d62cf"
+  },
+  {
+    "path": "part-00402-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20515953,
+    "sha256": "5c245d0f521fc4576ddb0700350d50436e472f92b4980a036148dd168a3727aa"
+  },
+  {
+    "path": "part-00403-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20219955,
+    "sha256": "73561b0803783aba9f7eabe58fae9f3b0c2f22fb8115de71d72df1839806a193"
+  },
+  {
+    "path": "part-00404-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20188757,
+    "sha256": "fc16e74c5d8a3ad6be628c99749f388f12bb0d64ff69419195793df474e33b40"
+  },
+  {
+    "path": "part-00405-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20211771,
+    "sha256": "eb910a2cafa50e876810b92632315436e23a28f20d61e1374a3c542ec7f2ef61"
+  },
+  {
+    "path": "part-00406-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20300866,
+    "sha256": "d7c48371ad8a16961247af11ad1e37ca2aa0199a7ba5305e720c037d9b616131"
+  },
+  {
+    "path": "part-00407-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20175902,
+    "sha256": "f93b995987186a1975e2f275581bfbcd4806e1819c7c5ec07db6fbcfcdd98123"
+  },
+  {
+    "path": "part-00408-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20144750,
+    "sha256": "6d7ac7b07bd8b40ace5b842cc9e178893f08b115372ba795b7946a91857c4317"
+  },
+  {
+    "path": "part-00409-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20701009,
+    "sha256": "6455371f998dcceb9b5875968f2139159b39b972462120b44ce5ed525c23b65b"
+  },
+  {
+    "path": "part-00410-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20522065,
+    "sha256": "d7cd8be4a5d551ddf242ec355d2cd18185fc8d12b1556a7f3998cba83e062b4e"
+  },
+  {
+    "path": "part-00411-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20559318,
+    "sha256": "6c3c1a7b33261314582ce652028745bcff608d7042654773d23ee8b4ff8a48ed"
+  },
+  {
+    "path": "part-00412-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19951272,
+    "sha256": "ce8f9621b44661106ae1d67ab0a14b06d969232375c709a9ab470aacd6d47cda"
+  },
+  {
+    "path": "part-00413-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20679001,
+    "sha256": "feb81b928ee5c11bdb8edc83e88aa22debabb14f8756926fca9efd115a10f6b2"
+  },
+  {
+    "path": "part-00414-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20556595,
+    "sha256": "00899b5e885aec0ad9e794d46738f1d1790524f3d91f667391c32c3478ec188c"
+  },
+  {
+    "path": "part-00415-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20873220,
+    "sha256": "7598cca23ff2efebc650058a5e5b99ad5efc5347d5994a8b9bb0ffbd3474cb06"
+  },
+  {
+    "path": "part-00416-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20555807,
+    "sha256": "91ffcd8f2cd966ff6023ed52a50282c2fcc67004de7cf0dbdb13efbf80aa4b1f"
+  },
+  {
+    "path": "part-00417-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20387417,
+    "sha256": "bab90f6a9a923ad33f547f7a8830d7cef1cd1e7b59ebfcf30dcbee55c690cd96"
+  },
+  {
+    "path": "part-00418-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20360965,
+    "sha256": "bc5aa6b8e7039e50ca257489f0762898bbd9e4eb60623e4de5ba9df60eff87f8"
+  },
+  {
+    "path": "part-00419-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20340984,
+    "sha256": "b4e2754b7437486ac577d98e7a851c536fec0f9af08ba878b74c031a7d3c93ac"
+  },
+  {
+    "path": "part-00420-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20677817,
+    "sha256": "a72aef1e7c1fd360c87e640e2b316a645ee89801b522a9a88c75dd9234cc1eb5"
+  },
+  {
+    "path": "part-00421-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20843367,
+    "sha256": "60f7eece27b2c2cf5fd66116671dc7a7f6c4457a89b0ad843c68c8fd3fea6011"
+  },
+  {
+    "path": "part-00422-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20500641,
+    "sha256": "0103bea07a34b52f43d591761d5a0e80e46cda53e4d82fe5433f6e5d4877e999"
+  },
+  {
+    "path": "part-00423-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20512823,
+    "sha256": "4c6a23e8ba6446570453f1b3f33a3b46e69709ddc5433d5bd342966b59b632ce"
+  },
+  {
+    "path": "part-00424-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20497547,
+    "sha256": "b8608bd63ce7de7f90f02a7867668639ddd20be344f6e683f55ac844c77eef7c"
+  },
+  {
+    "path": "part-00425-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20406299,
+    "sha256": "343d997527bf8ed00342190afa3800d0aeb1a2fb17b4a5604fe68e518d376cd1"
+  },
+  {
+    "path": "part-00426-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20497298,
+    "sha256": "166cf8e85cfa5c72ebf467b54d7bf938d2ffd45ce25606cc632fe15bce7735e2"
+  },
+  {
+    "path": "part-00427-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20436886,
+    "sha256": "9a9fcb19e47f5b50ac4aeb92b7f9ea4b82995089fa367686f457083743bb3866"
+  },
+  {
+    "path": "part-00428-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20178341,
+    "sha256": "d4838bb87d8790162a14fbf2bb42421c8b96ea5660ab23d0ab89987ff3b2a17f"
+  },
+  {
+    "path": "part-00429-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20382801,
+    "sha256": "dc237f4d2d154411912d07f25e1ca579fa592f535022cc5630ec6ff5ec1da481"
+  },
+  {
+    "path": "part-00430-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20328391,
+    "sha256": "96c78959519e729b36edd0edd01038c9d969f79c1d22da3accf6f2056c7be9e0"
+  },
+  {
+    "path": "part-00431-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20120075,
+    "sha256": "3dba5f1ecab91679ba73e098068d1385dd64cfc2ae23f921bca19582267ff296"
+  },
+  {
+    "path": "part-00432-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20753330,
+    "sha256": "f7a1bca308c0f0fe4f39e9bc359ce0f96b058ba30ff2dc4bc3d16df06e8c698e"
+  },
+  {
+    "path": "part-00433-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19824006,
+    "sha256": "a44989be9db0fa7528f42c5685874f4adce38c2157d7f6c2444b20f69fbcc958"
+  },
+  {
+    "path": "part-00434-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20322296,
+    "sha256": "a8b8b9b82555e572e95dd5e6583f7d1be20ee282db24bda4c4ed0bb2c4a56f5d"
+  },
+  {
+    "path": "part-00435-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20498615,
+    "sha256": "88f45fed611f9e8167fbcfefd2e48e4511617e8a20fca561049919ed4083329e"
+  },
+  {
+    "path": "part-00436-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20479110,
+    "sha256": "4225dcd68da5af24ed3d5dc63e622742345b8f9b559245db091cc78ca1286fc8"
+  },
+  {
+    "path": "part-00437-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20008093,
+    "sha256": "52e3b7cbeed0c65a5d45a71ac736970d866eddfbdcdc9e18f5cebc59396cc785"
+  },
+  {
+    "path": "part-00438-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20145553,
+    "sha256": "30060afdbaddac72caa62603ff93a0d01cd9c2b5ee4e4ce8f526b0898c8e4959"
+  },
+  {
+    "path": "part-00439-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20643718,
+    "sha256": "30e432457e3e2d4c2814d0574251d3d931c019a8b066f3a1b8320a50c2c5c2ad"
+  },
+  {
+    "path": "part-00440-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20427070,
+    "sha256": "527eb9b050dfccc50ae26c9f36ecbd3a734a18562ad7d8c935bce6d9217dc42b"
+  },
+  {
+    "path": "part-00441-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20071850,
+    "sha256": "ad28768ffe143e7be75d88ef226399c55f645428154e5aed2764cc61916345b6"
+  },
+  {
+    "path": "part-00442-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20387290,
+    "sha256": "97a465cc3d0ee64877ba79153ae8d2352a5c2cb0c2262f85a4c6f1ac5b0c2288"
+  },
+  {
+    "path": "part-00443-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20782805,
+    "sha256": "574de32fc3dca44cd72b09852ba183c990ff9465e5ae8bc19be56aca79a61783"
+  },
+  {
+    "path": "part-00444-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20259680,
+    "sha256": "e1f1b694ad6988d34753b8a9dd4b4ff9814ffde154cb4483f14329c737458a0d"
+  },
+  {
+    "path": "part-00445-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20022873,
+    "sha256": "2c5987292a2acbf7872cb473fd6eed61d40a514efe1a4f06617e90ad4af75225"
+  },
+  {
+    "path": "part-00446-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20782612,
+    "sha256": "6fa7f42ce257fd7eace315eca061faef9388798ea0c1ea29cde3f08a2958774d"
+  },
+  {
+    "path": "part-00447-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20371781,
+    "sha256": "7b43b2a2b07ba414bfe1d7f691fbb8554c12d234e6993c7edebb0ea75d2814e8"
+  },
+  {
+    "path": "part-00448-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20335841,
+    "sha256": "b10ae4bb4f2604a322b14ea8237670f0b8795914fc23c50071480c378e10cadf"
+  },
+  {
+    "path": "part-00449-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20860874,
+    "sha256": "2f199e6328c428d2ee681fdcb61c34bf6ab0581456d33c9ea758a5acae44c518"
+  },
+  {
+    "path": "part-00450-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20221269,
+    "sha256": "f1746d2863312c2815af804e15850e87b18e7dbceb328584158c5e51a21c46c5"
+  },
+  {
+    "path": "part-00451-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20551956,
+    "sha256": "2bfd4e5b0446277298a09afe248efd027dfc114137c33b9907d1d5360f8c22e9"
+  },
+  {
+    "path": "part-00452-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20155227,
+    "sha256": "5ba58d4fdb76f70085cf2293aed59b66744917886e2c17947d65286de6f5e2bf"
+  },
+  {
+    "path": "part-00453-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20353115,
+    "sha256": "81ca1e6f4ff787cb949dcdb5d94caa458e36a0f5f926f059ed1a38517757b5b6"
+  },
+  {
+    "path": "part-00454-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20105408,
+    "sha256": "ea0c6e08f4e137fff0ed057181d7fb1ec90feb5b8225595d64346b6b4ac8b4d1"
+  },
+  {
+    "path": "part-00455-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20381883,
+    "sha256": "d830a31e3adf0125eb057c631cd11680a556b380c731697fa373e688fc466e1e"
+  },
+  {
+    "path": "part-00456-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20314381,
+    "sha256": "e3230de8d0cbf0fdd0bd8e7a1817a6fc5e5786edb90f84b8fcc2946f65f8b45f"
+  },
+  {
+    "path": "part-00457-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20241187,
+    "sha256": "29cb824b77108bfd1fa865edf7e22f999957b93e43966bd6345cba6faa7833bd"
+  },
+  {
+    "path": "part-00458-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20050293,
+    "sha256": "c31520b6b8bd534d858ee03425b315c228b3917b8a6fda2bdd59d916820ca2b1"
+  },
+  {
+    "path": "part-00459-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20829417,
+    "sha256": "3a413d89dc76f21d735bd7590d007cd70490d753081abd26222e700cd92e81f6"
+  },
+  {
+    "path": "part-00460-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20407602,
+    "sha256": "d29adaf696bccfb2c3ae07a5c3748c2997429d5b4cd7528145769b2027ca273d"
+  },
+  {
+    "path": "part-00461-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20461952,
+    "sha256": "499c2e170db13ea166e260476267759599c2ef8aac187cd23f2dcd080601e5ae"
+  },
+  {
+    "path": "part-00462-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20460369,
+    "sha256": "5e284599c8ecab3219daf3a398b1df5b90984d5057aa6e777ef6f3b95f5d4b60"
+  },
+  {
+    "path": "part-00463-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20368465,
+    "sha256": "8e8c17739327f2210fe08a1ffbfbc4f427d555f7de0c469fc0b6c4f958a3f5a5"
+  },
+  {
+    "path": "part-00464-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20670391,
+    "sha256": "6aa5f5f1448b32b52ceb1e6aa17291788cfe4e5da66304d66fd8f256fe2fe51c"
+  },
+  {
+    "path": "part-00465-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20327966,
+    "sha256": "8fd9c36852c874ec849c566a360e6ce0f9da8a50aaba3b9a85c4beb884c41eef"
+  },
+  {
+    "path": "part-00466-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19732451,
+    "sha256": "5d0b2c395b48856e9f471e8cc3f323e24c61b100788d8c8d85e4cea53f80377d"
+  },
+  {
+    "path": "part-00467-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20194265,
+    "sha256": "0d4c3d03f32fcfffcd2259987d33b5f729b4e1b4655acec1d7f195c776026448"
+  },
+  {
+    "path": "part-00468-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20299923,
+    "sha256": "b77c4ab5f9ae91c11c30aa817f3573014023e4f7d43d761ba299c34f5357145e"
+  },
+  {
+    "path": "part-00469-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20673498,
+    "sha256": "a993332603d421d3c3a44a88d9c42b427301d4ea52ec42cc2b635d938b2d5596"
+  },
+  {
+    "path": "part-00470-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20015424,
+    "sha256": "aaac4364d80bfb06b78ec6d6c536b2fcbfb8843c523b1572eafcebbbd31bd5a7"
+  },
+  {
+    "path": "part-00471-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20217688,
+    "sha256": "fa8f58957023a4eb0eed79196912ceedfbd6b8882d1c333d9ce47073283a3559"
+  },
+  {
+    "path": "part-00472-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20283476,
+    "sha256": "38453b049510b7911338e5b6a7f05a643ea28ad8838b6bcdb9a9e18335848e6e"
+  },
+  {
+    "path": "part-00473-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20001928,
+    "sha256": "313b63e893192cc31e0a3f72073e359e8340572add34e6c73db05d885d730eb8"
+  },
+  {
+    "path": "part-00474-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20247804,
+    "sha256": "6f711741cfed1b202e7f2b94b13171e842548b8fccf5b74a9050da5e849f496f"
+  },
+  {
+    "path": "part-00475-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20380984,
+    "sha256": "e8e31a43b65df836547fbef12be638a3996554d7cbc1bf3abddcae20ded25dff"
+  },
+  {
+    "path": "part-00476-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20011414,
+    "sha256": "a792509d445c055846e15ec817531e2c688f42d6d3f93b60e297cd6f7cd6f06b"
+  },
+  {
+    "path": "part-00477-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19830382,
+    "sha256": "9b90a9a9a756d22ce5651ac432baa476563a71aa4d199829eb54ae5bb5d15ad7"
+  },
+  {
+    "path": "part-00478-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19690827,
+    "sha256": "bd529b3834478631536c872c047c2e8ca3fb79612e4cae9a8922f91276725b85"
+  },
+  {
+    "path": "part-00479-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20367012,
+    "sha256": "3e739b2ebf8880635d4aaa2085757fc31621282934fa143d4f3fa95325697999"
+  },
+  {
+    "path": "part-00480-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20782512,
+    "sha256": "c5770e0dc6fb0b507d257c376c0287e48b232d6e05d98e9039f82491d01d536c"
+  },
+  {
+    "path": "part-00481-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20332146,
+    "sha256": "aaf7fcd492bdf021bec60862be56b37074b044d5e4c172d47ad1817003e4c4fd"
+  },
+  {
+    "path": "part-00482-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20561371,
+    "sha256": "7db38cf99010986469a7eb458af17aa75846ebc91952c2043d895a0baeb3331c"
+  },
+  {
+    "path": "part-00483-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20333397,
+    "sha256": "01812752515293f99b8288742219335e2c9d0e47106e9b93a15452ff483ecff1"
+  },
+  {
+    "path": "part-00484-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20301641,
+    "sha256": "53e4e8ee6322615b6d6532f6525d13768fedd3014f2470ff7f6ad7a13e2dd206"
+  },
+  {
+    "path": "part-00485-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20557552,
+    "sha256": "7e936c075cf178f535612b66974cf4f22108a3e67f041838cb7b97fa75b5da57"
+  },
+  {
+    "path": "part-00486-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20199589,
+    "sha256": "efe9398498897d7c33fa93e2c5357c8e2537bdba9e70c7f005e0389c57ed6085"
+  },
+  {
+    "path": "part-00487-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20485620,
+    "sha256": "eb9d6a27c3c065dc07165de2f540ac133b2928f93a834e079b05b93a0f94db08"
+  },
+  {
+    "path": "part-00488-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20433805,
+    "sha256": "0bb02792731eca4ace4c6f70c8af4504422fe44fd5d55f4ebf47304cc4718925"
+  },
+  {
+    "path": "part-00489-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20491900,
+    "sha256": "7fc84a81b77529ae0a718017df8897028f6bfafc634ce9ec781f42f644c70663"
+  },
+  {
+    "path": "part-00490-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20556552,
+    "sha256": "7803f976339906eca9ed04359256d11f48d2b359656d144a6b61e8f5a5108f86"
+  },
+  {
+    "path": "part-00491-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20221762,
+    "sha256": "809aa33a123881c27e7cbcd8817ead5c6f774bab45c49b081e1ead40c517683d"
+  },
+  {
+    "path": "part-00492-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20195910,
+    "sha256": "7c137ef865ba1d7e14d411acf860a9e44e1eeb29fd3fc8db0e164dcff15a3170"
+  },
+  {
+    "path": "part-00493-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20477024,
+    "sha256": "278519f0487e27bd3ca20324e6afbe75a10288c7e32076c2fea52dbfe6aa659d"
+  },
+  {
+    "path": "part-00494-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20055765,
+    "sha256": "4e94c2d1d81feb6f39903d5c1e1b64ae6d3aba66fabf36837284f97938b47fd9"
+  },
+  {
+    "path": "part-00495-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20370791,
+    "sha256": "34e77764650332053e7d725bf70f2fada95f563c5b4d62a2e556884f18c5aca5"
+  },
+  {
+    "path": "part-00496-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20052318,
+    "sha256": "d11816539f3e91cca03b12407fff1662852766d0d9daca00cc1fad80f32dab63"
+  },
+  {
+    "path": "part-00497-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20312920,
+    "sha256": "51cdaf281fae976efca7a28e8080f3cd28e0af8aa2b9897dd7d6d79957a04494"
+  },
+  {
+    "path": "part-00498-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20310506,
+    "sha256": "6c9b2aa39c2908e0787fea81ed223d793554453aa0be2b6a56607ba7db5a3de2"
+  },
+  {
+    "path": "part-00499-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20006269,
+    "sha256": "1b2c3618a859ca098ba74ed771d64e867b37dea18c7ad2305cd04c62ad1c7ae4"
+  },
+  {
+    "path": "part-00500-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20115720,
+    "sha256": "4974e060dfb75c731f25b4657f6a59e4689e05d1e33d6c8a5c370bd6d973fede"
+  },
+  {
+    "path": "part-00501-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20061511,
+    "sha256": "27bcf27f8a049122ed47142a4aad1a9018be19427aa5310e93c4fbb955995d03"
+  },
+  {
+    "path": "part-00502-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20300176,
+    "sha256": "36a65ea6bae3e3863f99fb52fc8f695709325845ebfa1b1ace67e6a5f74e49b7"
+  },
+  {
+    "path": "part-00503-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20039753,
+    "sha256": "1499225a28f2cba7f3d8a51cab10c163cacf2a07a05181c74504a5b91c62b0f7"
+  },
+  {
+    "path": "part-00504-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20374622,
+    "sha256": "aa5e6a8ce0efec03141bcd5fa825fd6100d23e733527e56e6723144c62766179"
+  },
+  {
+    "path": "part-00505-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20474505,
+    "sha256": "558d44969a00707e5db39444ec1f5e6f5540af60ca87dfd2112c6068cf5061fe"
+  },
+  {
+    "path": "part-00506-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20636809,
+    "sha256": "50c596da965d8ace6b0cd1afdd91dd11e88b37a57b41577d7eaabb2ed9c61654"
+  },
+  {
+    "path": "part-00507-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20405552,
+    "sha256": "13e5ae2136419414a65e0e9039f8a7cf75c54511fb9bc5017a4f4ec5c7a27ba5"
+  },
+  {
+    "path": "part-00508-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20506580,
+    "sha256": "c2b439283d96effd7d896d877e21487fdc0f03b05e615e6e4c86de5c41273182"
+  },
+  {
+    "path": "part-00509-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 19846236,
+    "sha256": "85564923e4b3f0fe05add467c4abd9bcf2bd61637e1b28d79fefc39563dbf92a"
+  },
+  {
+    "path": "part-00510-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20377266,
+    "sha256": "8ec2097879694cbb3269c07b820454f577bf61f216aa5e1c1cfc339e13ef78a7"
+  },
+  {
+    "path": "part-00511-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+    "size": 20339570,
+    "sha256": "9aa61ad5d381b510adc5ec345941c97feb1d564058d8f6ed55e80e44743ff6d9"
+  }
+]

@@ -1,0 +1,20 @@
+{
+  "who": "gleb", "task": "n72_f_dynamics", "frozen_before_experiment": true,
+  "hypothesis": "Strictly future item feature changes contain a trace of the current impression outcome beyond levels and previous trend.",
+  "baseline": "GL_n59 exact P3 raw scores; LASTVAL_EVAL 0.38419619671286676",
+  "universe": "All candidate impressions in all 512 train, 64 val and 64 test files. No history events or labels used to construct dynamics.",
+  "time": "Strictly greater timestamp; simultaneous item observations collapsed to a feature mean, ambiguity measured. next2 means second distinct later timestamp. No current/same-time observation is its own next.",
+  "training": "64 deterministic randomly selected train files, group-key hash modulo8=0, excluding inner holdout users hash modulo10=0. Inner holdout uses the same 64 files. All 512 files contribute unsupervised observations and train trace statistics.",
+  "channel_models": "One binary LightGBM dynamics model and one matched levels/previous-only control; 800 rounds maximum, early stopping80 on train users only. learning_rate.04, leaves31, min_leaf300, feature_fraction.9, bagging.8, l2=10. No val labels.",
+  "F2_variant": "Matched F2-like binary LightGBM control versus control plus 10 prespecified channel features, five original release user folds, inner hash holdout10%, one seed7 each. learning_rate.02 leaves31 min_leaf100 feature_fraction.5 l2=10, max2000 rounds early_stop100. Original v1 cache if available. No held-fold labels for fit or stopping.",
+  "F2_added_features": ["channel", "future_residual", "d_next_f5", "d_prev_f5", "d_next_f3", "d_next_f2", "dt_next", "has_next", "n_next_2h", "total_count"],
+  "blend_grid": [0,0.01,0.025,0.05,0.075,0.1,0.15,0.2,0.3,0.5],
+  "normalization": "Within-feed sample z ddof1, floor1e-9. base + weight*z(channel). Separate F2 control and augmented channels evaluated as (1-w)*base+w*z(F2).",
+  "selection": "Five user half-splits seeds0..4 in original group-key order, select weight on opposite users and evaluate only LASTVAL_EVAL. Bootstrap2000 users, refit weight selection inside each replicate. Final test weight fit on ES only. Ties choose lower weight. User instruction authorizes n59-style crossfit; EVAL is previously explored, not independent confirmation.",
+  "primary": "Cross-fitted dynamics addition delta to GL_n59 on LASTVAL_EVAL, percentile95 nested user bootstrap. F2 augmented versus matched F2 control is secondary.",
+  "coverage": "Strict next timestamp observed; row rate, feed any rate, positive capture and positive prevalence. Split by val/all test/last test; public proxy first30% feed timestamps separately per scope. Test targets unavailable.",
+  "export_gate": "Primary delta>0 and CI_low>0, or secondary augmented F2 addition delta>0 and CI_low>0 versus base; exact predefined candidate selected on ES only; fresh-process technical verification before Mac submission export.",
+  "resources": {"nice":10,"max_task_threads":12,"max_rss_bytes":24000000000,"cpu_only":true,"working_buckets":32},
+  "limitations": ["Temporal tail censorship", "Train production versus val random exposure", "Weekend val versus weekday private shift", "Previously explored evaluation and source OOF dependencies", "Public/private split is chronological proxy, actual platform split unobserved", "No causal identification from observational traces"],
+  "hlog":false,"git":false,"platform_submit":false
+}

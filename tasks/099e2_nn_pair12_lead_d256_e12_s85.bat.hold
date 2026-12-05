@@ -1,0 +1,6 @@
+@echo off
+REM 25.11 pair d256 AdamW, 2nd seed of s75
+if not exist runs\nn_pair12_lead_d256_e12_s85\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_pair12_lead_d256_e12_s85 --epochs 12 --seed 85 --d 256 --heads 8 --pair-w 2 --lr 5e-4 --warmup 2000 --aux-pos 1.0 --aux-tau 3 --eval-every 15000 --ema 0.999 --istat --covis --hist-norm --item-mlp --fp32-sim --exclude-dir %FEATS%\train --lead --lead-dir D:\avitoTech\feats\lead_rnd --arch pair --pair-cv --pair-topk 8 --pair-last 4 >> runs_nn_pair12_lead_d256_e12_s85.log 2>&1
+)
+if exist runs\nn_pair12_lead_d256_e12_s85\submission.parquet echo done > tasks\099e2_nn_pair12_lead_d256_e12_s85.done

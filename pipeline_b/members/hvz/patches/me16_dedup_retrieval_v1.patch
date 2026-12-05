@@ -1,0 +1,475 @@
+diff --git a/avito_ranker/model/blocks.py b/avito_ranker/model/blocks.py
+index 881ec81..812b6c7 100644
+--- a/avito_ranker/model/blocks.py
++++ b/avito_ranker/model/blocks.py
+@@ -220,6 +220,44 @@ class TransformerBlock(nn.Module):
+         return x + self.dropout(self.ffn(self.norm_ffn(x)))
+ 
+ 
++@torch.no_grad()
++def multievent_inputs(history_item_id: Tensor, event_type: Tensor, valid: Tensor) -> tuple[Tensor, Tensor]:
++    """Deduplicate valid history events by ``history_item_id`` via flat sort+scatter (newest kept).
++
++    Returns ``(rep_mask [B, K], event_meta [B, K, 1 + N_EVENT_TYPES])`` where ``event_meta`` holds
++    ``[log1p(rep_count), has_et1 .. has_et10]`` placed at each item's newest valid position.
++    """
++    bsz, k_hist = valid.shape
++    n_meta = 1 + N_EVENT_TYPES
++    if k_hist == 0:
++        return valid, torch.zeros((bsz, 0, n_meta), device=valid.device, dtype=torch.float32)
++
++    keys = history_item_id.masked_fill(~valid, torch.iinfo(history_item_id.dtype).max)
++    order = keys.argsort(dim=1, stable=True)
++    key = keys.gather(1, order)
++    good = valid.gather(1, order)
++    typ = event_type.gather(1, order)
++
++    start = good.clone()
++    if k_hist > 1:
++        start[:, 1:] &= key[:, 1:] != key[:, :-1]
++    group = (start.long().cumsum(1) - 1).clamp_min(0)
++
++    types = torch.arange(1, N_EVENT_TYPES + 1, device=key.device)
++    values = torch.cat(
++        [good[..., None], good[..., None] & (typ[..., None] == types)], dim=-1
++    ).long()
++    group_index = group[..., None].expand_as(values)
++    counts = torch.zeros_like(values).scatter_add_(1, group_index, values).gather(1, group_index)
++
++    meta = torch.cat(
++        [counts[..., :1].float().log1p(), (counts[..., 1:] > 0).float()], dim=-1
++    ) * start[..., None]
++    rep = torch.zeros_like(start).scatter_(1, order, start)
++    original_meta = torch.zeros_like(meta).scatter_(1, order[..., None].expand_as(meta), meta)
++    return rep, original_meta
++
++
+ class HistoryRetrieval(nn.Module):
+     """For each candidate, look up its most similar history items and summarise how they relate to it.
+ 
+@@ -228,23 +266,29 @@ class HistoryRetrieval(nn.Module):
+     (in the style of TabR):
+ 
+     1. Take the ``n_slots`` history items with the highest cosine to the candidate.
++       With ``retrieval_mode="multievent"``, deduplicate by ``history_item_id``
++       using a deterministic recency tie-break ``-1e-6 * arange(K)`` so all
++       ``n_slots`` slots represent distinct items.
+     2. Project the candidate and those items to 64-d keys with one matrix.
+     3. Weight each neighbour by a softmax over ``-|key distance|^2 + a * cosine
+-       + bias[event type]``. A learned "sink" logit competes in the softmax
+-       and carries no value, so a candidate with no relevant neighbour can
+-       retrieve nothing.
+-    4. A neighbour's value is its event type, event source and recency bucket
+-       plus an MLP of the key difference.
++       + bias[event type]`` (+ optional ``meta_bias``). A learned "sink" logit
++       competes in the softmax and carries no value.
++    4. A neighbour's value is its event type, event source, recency bucket,
++       an MLP of the key difference, and (for ``multievent``) ``event_meta``.
+     5. The weighted sum of values goes through an output layer that starts at
+        zero, so at initialisation the block changes nothing.
+     """
+ 
+     KEY_DIM = 64
+     N_RECENCY_BUCKETS = 9
++    N_META_FEATURES = 1 + N_EVENT_TYPES
+ 
+-    def __init__(self, d: int, n_slots: int, dropout: float):
++    def __init__(self, d: int, n_slots: int, dropout: float, retrieval_mode: str = "event"):
+         super().__init__()
++        if retrieval_mode not in ("event", "multievent"):
++            raise ValueError(f"unsupported retrieval_mode: {retrieval_mode!r}")
+         self.n_slots = n_slots
++        self.retrieval_mode = retrieval_mode
+         self.key = nn.Linear(EMBEDDING_DIM, self.KEY_DIM, bias=False)
+         self.similarity_scale = nn.Parameter(torch.tensor(4.0))
+         self.type_bias = nn.Embedding(N_EVENT_TYPES + 1, 1)
+@@ -260,9 +304,30 @@ class HistoryRetrieval(nn.Module):
+         self.output = nn.Linear(d, d)
+         nn.init.zeros_(self.output.weight)
+         nn.init.zeros_(self.output.bias)
++        if retrieval_mode == "multievent":
++            with side_stream(104):
++                self.event_meta = nn.Linear(self.N_META_FEATURES, d, bias=False)
++                self.meta_bias = nn.Linear(self.N_META_FEATURES, 1, bias=False)
++                nn.init.zeros_(self.event_meta.weight)
++                nn.init.zeros_(self.meta_bias.weight)
++        else:
++            self.event_meta = None
++            self.meta_bias = None
+ 
+-    def forward(self, candidate: Tensor, history: Tensor, history_has_embedding: Tensor, event_type: Tensor,
+-                event_source: Tensor, cosine: Tensor, candidate_no_embedding: Tensor) -> Tensor:
++    def forward(
++        self,
++        candidate: Tensor,
++        history: Tensor,
++        history_has_embedding: Tensor,
++        event_type: Tensor,
++        event_source: Tensor,
++        cosine: Tensor,
++        candidate_no_embedding: Tensor,
++        *,
++        history_item_id: Tensor | None = None,
++        history_mask: Tensor | None = None,
++        grouped: tuple[Tensor, Tensor] | None = None,
++    ) -> Tensor:
+         """Return the retrieval summary ``[B, M, d]`` that is added to the candidate token.
+ 
+         ``candidate`` [B, M, 128] and ``history`` [B, K, 128] are unit content
+@@ -270,29 +335,55 @@ class HistoryRetrieval(nn.Module):
+         """
+         B, M, _ = candidate.shape
+         K = history.shape[1]
++        if K == 0:
++            return candidate.new_zeros(B, M, self.output.out_features)
+         n_slots = min(self.n_slots, K)
+-        top, slot = cosine.float().masked_fill(~history_has_embedding[:, None, :], -2.0).topk(n_slots, -1)
+-        valid = (top > -1.5) & ~candidate_no_embedding[..., None]
++
++        if self.retrieval_mode == "multievent":
++            if grouped is not None:
++                eligible, meta = grouped
++            else:
++                if history_item_id is None:
++                    raise ValueError("retrieval_mode='multievent' requires history_item_id")
++                valid_hist = history_has_embedding if history_mask is None else (history_has_embedding & history_mask)
++                eligible, meta = multievent_inputs(history_item_id, event_type, valid_hist)
++            tie = torch.arange(K, device=cosine.device, dtype=torch.float32) * (-1e-6)
++            _, slot = (cosine.float().masked_fill(~eligible[:, None, :], -3.0) + tie[None, None, :]).topk(n_slots, -1)
++            top = cosine.float().gather(-1, slot)
++            valid = (top > -1.5) & eligible[:, None, :].expand(B, M, K).gather(-1, slot) & ~candidate_no_embedding[..., None]
++        else:
++            top, slot = cosine.float().masked_fill(~history_has_embedding[:, None, :], -2.0).topk(n_slots, -1)
++            valid = (top > -1.5) & ~candidate_no_embedding[..., None]
++            meta = None
+ 
+         candidate_key = self.key(candidate)
+         history_key = self.key(history)
+         flat = (slot + (torch.arange(B, device=candidate.device) * K)[:, None, None]).reshape(-1)
+-        neighbour_key = history_key.reshape(B * K, -1)[flat].view(B, M, n_slots, -1)
++        neighbour_key = history_key.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1)
+         difference = candidate_key[:, :, None, :] - neighbour_key
+-        neighbour_type = event_type.reshape(-1)[flat].view(B, M, n_slots)
+-        neighbour_source = event_source.reshape(-1)[flat].view(B, M, n_slots)
++        neighbour_type = event_type.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++        neighbour_source = event_source.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++        neighbour_meta = (
++            meta.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1)
++            if meta is not None
++            else None
++        )
+         # Recency bucket of the neighbour: floor(log2(1 + position)), position 0 = newest event.
+         bucket = torch.floor(torch.log2(1.0 + slot.float())).long().clamp_max(self.N_RECENCY_BUCKETS - 1)
+ 
+         with full_precision(candidate):
+             logit = -(difference.float() ** 2).sum(-1) + self.similarity_scale * top \
+                 + self.type_bias(neighbour_type).squeeze(-1)
++            if self.meta_bias is not None and neighbour_meta is not None:
++                logit = logit + self.meta_bias(neighbour_meta.float()).squeeze(-1)
+             logit = logit.masked_fill(~valid, float("-inf"))
+             logit = torch.cat([self.sink.expand(B, M, 1), logit], -1)
+             weight = torch.softmax(logit, -1)
+ 
+         value = self.event_type(neighbour_type) + self.event_source(neighbour_source) + self.recency(bucket) \
+             + self.difference_out(self.dropout(F.relu(self.difference_in(difference))))
++        if self.event_meta is not None and neighbour_meta is not None:
++            value = value + self.event_meta(neighbour_meta.to(difference.dtype))
+         value = self.value_norm(value)
+         summary = (weight[..., 1:, None].to(value.dtype) * value).sum(2)
+         return self.output(summary)
+@@ -313,9 +404,10 @@ class UniqueFunnelRetrieval(nn.Module):
+     N_RECENCY_BUCKETS = 9
+     N_FUNNEL_FEATURES = N_EVENT_TYPES + N_EVENT_SOURCES + 3
+ 
+-    def __init__(self, d: int, n_slots: int = 16, dropout: float = 0.1):
++    def __init__(self, d: int, n_slots: int = 16, dropout: float = 0.1, tie_break_recency: bool = False):
+         super().__init__()
+         self.n_slots = n_slots
++        self.tie_break_recency = tie_break_recency
+         self.key = nn.Linear(EMBEDDING_DIM, self.KEY_DIM, bias=False)
+         self.similarity_scale = nn.Parameter(torch.tensor(4.0))
+         self.funnel_bias = nn.Linear(self.N_FUNNEL_FEATURES, 1)
+@@ -409,17 +501,23 @@ class UniqueFunnelRetrieval(nn.Module):
+             history_mask, history_has_embedding, history_item_id, event_type, event_source
+         )
+         n_slots = min(self.n_slots, K)
+-        top, slot = cosine.float().masked_fill(~is_rep[:, None, :], -2.0).topk(n_slots, -1)
+-        valid = (top > -1.5) & ~candidate_no_embedding[..., None]
++        if self.tie_break_recency:
++            tie = torch.arange(K, device=cosine.device, dtype=torch.float32) * (-1e-6)
++            _, slot = (cosine.float().masked_fill(~is_rep[:, None, :], -3.0) + tie[None, None, :]).topk(n_slots, -1)
++            top = cosine.float().gather(-1, slot)
++            valid = (top > -1.5) & is_rep[:, None, :].expand(B, M, K).gather(-1, slot) & ~candidate_no_embedding[..., None]
++        else:
++            top, slot = cosine.float().masked_fill(~is_rep[:, None, :], -2.0).topk(n_slots, -1)
++            valid = (top > -1.5) & ~candidate_no_embedding[..., None]
+ 
+         candidate_key = self.key(candidate)
+         history_key = self.key(history)
+         flat = (slot + (torch.arange(B, device=candidate.device) * K)[:, None, None]).reshape(-1)
+-        neighbour_key = history_key.reshape(B * K, -1)[flat].view(B, M, n_slots, -1)
++        neighbour_key = history_key.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1)
+         difference = (candidate_key[:, :, None, :] - neighbour_key) * valid[..., None]
+-        funnel_feat = funnel_table.reshape(B * K, -1)[flat].view(B, M, n_slots, -1) * valid[..., None]
+-        first_hpos = first_table.reshape(-1)[flat].view(B, M, n_slots)
+-        last_hpos = last_table.reshape(-1)[flat].view(B, M, n_slots)
++        funnel_feat = funnel_table.reshape(B * K, -1).index_select(0, flat).view(B, M, n_slots, -1) * valid[..., None]
++        first_hpos = first_table.reshape(-1).index_select(0, flat).view(B, M, n_slots)
++        last_hpos = last_table.reshape(-1).index_select(0, flat).view(B, M, n_slots)
+         first_bucket = torch.floor(torch.log2(1.0 + first_hpos.float())).long().clamp(0, self.N_RECENCY_BUCKETS - 1)
+         last_bucket = torch.floor(torch.log2(1.0 + last_hpos.float())).long().clamp(0, self.N_RECENCY_BUCKETS - 1)
+ 
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 14cb1e2..56a7a88 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -59,11 +59,15 @@ class RankerConfig:
+     fp32_score_arith: bool = False
+     dedup_hist_dense: bool = False
+     within_cat_dense: bool = False
++    dedup_dense_full: bool = False
++    retrieval_mode: str = "event"
+     softclone_alpha: float = 1.0
+ 
+     def __post_init__(self) -> None:
+         if not (0.0 < self.softclone_alpha <= 1.0):
+             raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
++        if self.retrieval_mode not in ("event", "multievent"):
++            raise ValueError(f"retrieval_mode must be 'event' or 'multievent', got {self.retrieval_mode!r}")
+ 
+     @property
+     def n_dense(self) -> int:
+@@ -110,6 +114,10 @@ class RankerConfig:
+             model["dedup_hist_dense"] = True
+         if self.within_cat_dense:
+             model["within_cat_dense"] = True
++        if self.dedup_dense_full:
++            model["dedup_dense_full"] = True
++        if self.retrieval_mode != "event":
++            model["retrieval_mode"] = self.retrieval_mode
+         if self.softclone_alpha != 1.0:
+             model["softclone_alpha"] = float(self.softclone_alpha)
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 01e5d43..ab06a89 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -36,6 +36,7 @@ import torch
+ from torch import Tensor, nn
+ 
+ from avito_ranker.model.batch import Batch
++from avito_ranker.model.blocks import multievent_inputs
+ from avito_ranker.model.config import (
+     N_COMPUTED_COLUMNS,
+     N_EVENT_TYPES,
+@@ -142,7 +143,23 @@ def _dedup_history_has_embedding(batch: Batch) -> Tensor:
+     return has_emb & ~(same_item & newer).any(-1)
+ 
+ 
+-def _history_similarity(batch: Batch, dedup_hist: bool = False) -> tuple[list[Tensor], dict[str, Tensor]]:
++def _dedup_history_by_item(batch: Batch) -> tuple[Tensor, Tensor, Tensor]:
++    """Return ``(rep_emb, rep_cat, cat_et_meta)`` deduplicated by ``history_item_id``."""
++    if batch.history_item_id is None:
++        raise ValueError("dedup_dense_full=True requires batch.history_item_id")
++    has_emb = batch.history_has_embedding & batch.history_mask
++    rep_emb, _ = multievent_inputs(batch.history_item_id, batch.history_event_type, has_emb)
++    rep_cat, cat_et_meta = multievent_inputs(batch.history_item_id, batch.history_event_type, batch.history_mask)
++    return rep_emb, rep_cat, cat_et_meta
++
++
++def _history_similarity(
++    batch: Batch,
++    dedup_hist: bool = False,
++    *,
++    dedup_dense_full: bool = False,
++    rep_emb: Tensor | None = None,
++) -> tuple[list[Tensor], dict[str, Tensor]]:
+     """Columns that compare the candidate's embedding with the embeddings of the history items.
+ 
+     Returns the 16 columns and the three that later get within-feed versions.
+@@ -152,14 +169,20 @@ def _history_similarity(batch: Batch, dedup_hist: bool = False) -> tuple[list[Te
+     absent = torch.tensor(-1.5, device=cosine.device)  # below any cosine: marks "no such event"
+     masked = torch.where(has_embedding[:, None, :], cosine, absent)
+     n_events = cosine.shape[-1]
+-    n_valid = has_embedding.float().sum(-1, keepdim=True)
+ 
+     best = masked.max(-1).values
+     best_newest_8 = masked[:, :, :8].max(-1).values
+     best_newest_32 = masked[:, :, :32].max(-1).values
+-    mean = (cosine * has_embedding[:, None, :]).sum(-1) / n_valid.clamp_min(1)
+ 
+-    sim_has_emb = _dedup_history_has_embedding(batch) if dedup_hist else has_embedding
++    if dedup_dense_full:
++        sim_has_emb = rep_emb if rep_emb is not None else _dedup_history_by_item(batch)[0]
++        n_mean = sim_has_emb.float().sum(-1, keepdim=True)
++        mean = (cosine * sim_has_emb[:, None, :]).sum(-1) / n_mean.clamp_min(1)
++    else:
++        n_valid = has_embedding.float().sum(-1, keepdim=True)
++        mean = (cosine * has_embedding[:, None, :]).sum(-1) / n_valid.clamp_min(1)
++        sim_has_emb = _dedup_history_has_embedding(batch) if dedup_hist else has_embedding
++
+     sim_masked = torch.where(sim_has_emb[:, None, :], cosine, absent)
+     n_sim = sim_has_emb.float().sum(-1, keepdim=True)
+     # Soft maximum with temperature 1/5, corrected for the number of events.
+@@ -176,20 +199,38 @@ def _history_similarity(batch: Batch, dedup_hist: bool = False) -> tuple[list[Te
+     return columns, {"best": best, "soft_max": soft_max, "top3": top3}
+ 
+ 
+-def _category_affinity(batch: Batch) -> tuple[list[Tensor], Tensor]:
++def _category_affinity(
++    batch: Batch,
++    *,
++    dedup_dense_full: bool = False,
++    rep_cat: Tensor | None = None,
++    cat_et_meta: Tensor | None = None,
++) -> tuple[list[Tensor], Tensor]:
+     """Columns that count the history events in the candidate's category.
+ 
+     Returns the 13 columns and the log count, which later gets within-feed versions.
+     """
++    if dedup_dense_full:
++        if rep_cat is None or cat_et_meta is None:
++            _, rep_cat, cat_et_meta = _dedup_history_by_item(batch)
++        eff_mask = rep_cat
++        hist_len = rep_cat.float().sum(-1, keepdim=True)
++    else:
++        eff_mask = batch.history_mask
++        hist_len = batch.history_length.float()[:, None]
++
+     same_category = (batch.candidate_category[:, :, None] == batch.history_category[:, None, :]) \
+-        & batch.history_mask[:, None, :]
++        & eff_mask[:, None, :]
+     count = same_category.float().sum(-1)
+-    history_length = batch.history_length.float()[:, None]
+     log_count = torch.log1p(count)
+-    columns = [log_count, count / history_length.clamp_min(1)]
++    columns = [log_count, count / hist_len.clamp_min(1)]
+     event_type = batch.history_event_type
+     for kind in range(1, N_EVENT_TYPES + 1):
+-        columns.append(torch.log1p((same_category & (event_type == kind)[:, None, :]).float().sum(-1)))
++        if dedup_dense_full:
++            kind_sum = (same_category.float() * cat_et_meta[:, None, :, kind]).sum(-1)
++        else:
++            kind_sum = (same_category & (event_type == kind)[:, None, :]).float().sum(-1)
++        columns.append(torch.log1p(kind_sum))
+     # Position of the newest same-category event (0 = the user's last event), as 1 / (1 + position).
+     n_events = same_category.shape[-1]
+     slots = torch.arange(n_events, device=count.device)
+@@ -239,7 +280,8 @@ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+ 
+ @torch.no_grad()
+ def dense_features(batch: Batch, view: InputView, *,
+-                   dedup_hist: bool = False, within_cat: bool = False) -> Tensor:
++                   dedup_hist: bool = False, within_cat: bool = False,
++                   dedup_dense_full: bool = False) -> Tensor:
+     """Return the dense block of a batch, float32 ``[B, M, n_dense]``.
+ 
+     The values are raw: the ranker standardises them with statistics stored in
+@@ -263,10 +305,19 @@ def dense_features(batch: Batch, view: InputView, *,
+     dot_user = torch.einsum("bmd,bd->bm", batch.candidate_embedding, batch.user_embedding) / 1e4
+     columns += [cos_user, dot_user]
+ 
+-    similarity_columns, similarity = _history_similarity(batch, dedup_hist=dedup_hist)
++    if dedup_dense_full:
++        rep_emb, rep_cat, cat_et_meta = _dedup_history_by_item(batch)
++    else:
++        rep_emb = rep_cat = cat_et_meta = None
++
++    similarity_columns, similarity = _history_similarity(
++        batch, dedup_hist=dedup_hist, dedup_dense_full=dedup_dense_full, rep_emb=rep_emb,
++    )
+     columns += similarity_columns
+ 
+-    category_columns, log_category_count = _category_affinity(batch)
++    category_columns, log_category_count = _category_affinity(
++        batch, dedup_dense_full=dedup_dense_full, rep_cat=rep_cat, cat_et_meta=cat_et_meta,
++    )
+     columns += category_columns
+ 
+     category = batch.candidate_category
+@@ -296,7 +347,7 @@ def dense_features(batch: Batch, view: InputView, *,
+ @torch.no_grad()
+ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView, n_batches: int = 40,
+                      seed: int = 0, *, dedup_hist: bool = False,
+-                     within_cat: bool = False) -> tuple[Tensor, Tensor]:
++                     within_cat: bool = False, dedup_dense_full: bool = False) -> tuple[Tensor, Tensor]:
+     """Mean and standard deviation of every dense column over the real candidates of a sample of batches.
+ 
+     A new model is given these numbers once, before training, and keeps them in
+@@ -308,7 +359,9 @@ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView,
+     total = total_squares = n_rows = 0
+     for feeds in plan:
+         batch = split.gather(feeds)
+-        rows = dense_features(batch, view, dedup_hist=dedup_hist, within_cat=within_cat)[batch.candidate_mask].double()
++        rows = dense_features(
++            batch, view, dedup_hist=dedup_hist, within_cat=within_cat, dedup_dense_full=dedup_dense_full,
++        )[batch.candidate_mask].double()
+         total = total + rows.sum(0)
+         total_squares = total_squares + (rows ** 2).sum(0)
+         n_rows += rows.shape[0]
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index f5e33e1..53f8ed3 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -87,7 +87,9 @@ class Ranker(nn.Module):
+         self.dense_mlp = nn.Sequential(nn.Linear(n_dense, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+         self.candidate_norm = nn.LayerNorm(d)
+         with side_stream(1):
+-            self.retrieval = HistoryRetrieval(d, config.retrieval_slots, config.dropout)
++            self.retrieval = HistoryRetrieval(
++                d, config.retrieval_slots, config.dropout, retrieval_mode=config.retrieval_mode,
++            )
+         self.inference_domain = RANDOM_ORDER
+         self.domain = nn.Embedding(3, d)
+         nn.init.normal_(self.domain.weight, std=0.02)
+@@ -130,7 +132,12 @@ class Ranker(nn.Module):
+         self.dual_retrieval = None
+         if config.use_dual_stream_ret:
+             with side_stream(101):
+-                self.dual_retrieval = UniqueFunnelRetrieval(d, config.retrieval_slots, config.dropout)
++                self.dual_retrieval = UniqueFunnelRetrieval(
++                    d,
++                    config.retrieval_slots,
++                    config.dropout,
++                    tie_break_recency=(config.retrieval_mode == "multievent"),
++                )
+ 
+         self.peer_retrieval = None
+         if config.use_peerslate:
+@@ -169,6 +176,7 @@ class Ranker(nn.Module):
+             self.config.view,
+             dedup_hist=self.config.dedup_hist_dense,
+             within_cat=self.config.within_cat_dense,
++            dedup_dense_full=self.config.dedup_dense_full,
+         )
+ 
+     def _domain_vector(self, batch: Batch) -> Tensor:
+@@ -241,9 +249,13 @@ class Ranker(nn.Module):
+                 )
+         else:
+             cosine = torch.einsum("bmd,bkd->bmk", candidate, batch.history_unit) * batch.history_has_embedding[:, None, :]
+-        token = token + self.retrieval(candidate, batch.history_unit, batch.history_has_embedding,
+-                                       batch.history_event_type, batch.history_event_source, cosine,
+-                                       batch.candidate_no_embedding)
++        token = token + self.retrieval(
++            candidate, batch.history_unit, batch.history_has_embedding,
++            batch.history_event_type, batch.history_event_source, cosine,
++            batch.candidate_no_embedding,
++            history_item_id=batch.history_item_id,
++            history_mask=batch.history_mask,
++        )
+         if self.dual_retrieval is not None:
+             if batch.history_item_id is None:
+                 raise ValueError("use_dual_stream_ret=True requires batch.history_item_id")
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index f65a3be..beba0bd 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -464,6 +464,7 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+     model.set_dense_scaling(*dense_statistics(
+         train, feeds, config.view,
+         dedup_hist=config.dedup_hist_dense, within_cat=config.within_cat_dense,
++        dedup_dense_full=config.dedup_dense_full,
+     ))
+     train.set_domain_mix(exploration_np)
+     exploration = torch.from_numpy(exploration_np).to(device)

@@ -1,0 +1,5340 @@
+{
+  "train": {
+    "shards": [
+      {
+        "name": "part-00000-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 476301,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789130752.0
+      },
+      {
+        "name": "part-00001-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 464444,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789123392.0
+      },
+      {
+        "name": "part-00002-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 482732,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789122432.0
+      },
+      {
+        "name": "part-00003-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 482552,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789131136.0
+      },
+      {
+        "name": "part-00004-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 482528,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00005-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 482021,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00006-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 478633,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789136512.0
+      },
+      {
+        "name": "part-00007-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 473753,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789129920.0
+      },
+      {
+        "name": "part-00008-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 483122,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00009-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 478102,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789145088.0
+      },
+      {
+        "name": "part-00010-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 474102,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00011-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 465752,
+        "min": 1788643072,
+        "max": 1789851008,
+        "median": 1789131328.0
+      },
+      {
+        "name": "part-00012-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 476774,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789122432.0
+      },
+      {
+        "name": "part-00013-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 474828,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00014-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 480215,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129536.0
+      },
+      {
+        "name": "part-00015-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 486693,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789135232.0
+      },
+      {
+        "name": "part-00016-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 476101,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789119616.0
+      },
+      {
+        "name": "part-00017-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 479190,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789147264.0
+      },
+      {
+        "name": "part-00018-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 474879,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00019-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 476349,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789137152.0
+      },
+      {
+        "name": "part-00020-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 483347,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00021-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 481552,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120768.0
+      },
+      {
+        "name": "part-00022-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 470474,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789139968.0
+      },
+      {
+        "name": "part-00023-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 480692,
+        "min": 1788642816,
+        "max": 1789851520,
+        "median": 1789124224.0
+      },
+      {
+        "name": "part-00024-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 485431,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789139264.0
+      },
+      {
+        "name": "part-00025-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 491902,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00026-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 463912,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789136512.0
+      },
+      {
+        "name": "part-00027-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 475820,
+        "min": 1788642944,
+        "max": 1789851520,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00028-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 473957,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00029-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 485552,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00030-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 482890,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789129600.0
+      },
+      {
+        "name": "part-00031-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 482481,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789138176.0
+      },
+      {
+        "name": "part-00032-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 474394,
+        "min": 1788642304,
+        "max": 1789851136,
+        "median": 1789120768.0
+      },
+      {
+        "name": "part-00033-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 475761,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789144000.0
+      },
+      {
+        "name": "part-00034-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 480351,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135808.0
+      },
+      {
+        "name": "part-00035-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 475586,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789129344.0
+      },
+      {
+        "name": "part-00036-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 476873,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789121728.0
+      },
+      {
+        "name": "part-00037-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 469897,
+        "min": 1788642304,
+        "max": 1789850624,
+        "median": 1789138496.0
+      },
+      {
+        "name": "part-00038-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 477402,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00039-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 475020,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789121536.0
+      },
+      {
+        "name": "part-00040-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 482240,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789139200.0
+      },
+      {
+        "name": "part-00041-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 481277,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789120960.0
+      },
+      {
+        "name": "part-00042-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 482010,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789120512.0
+      },
+      {
+        "name": "part-00043-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 474971,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789130368.0
+      },
+      {
+        "name": "part-00044-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 487422,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00045-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 484107,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789136448.0
+      },
+      {
+        "name": "part-00046-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 482043,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00047-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 485306,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789121088.0
+      },
+      {
+        "name": "part-00048-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 481106,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789142848.0
+      },
+      {
+        "name": "part-00049-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 478639,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789119872.0
+      },
+      {
+        "name": "part-00050-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 484012,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123968.0
+      },
+      {
+        "name": "part-00051-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 477199,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00052-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 477924,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00053-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 488165,
+        "min": 1788642688,
+        "max": 1789851264,
+        "median": 1789122944.0
+      },
+      {
+        "name": "part-00054-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 486099,
+        "min": 1788642048,
+        "max": 1789850880,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00055-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 483455,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789123008.0
+      },
+      {
+        "name": "part-00056-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 474304,
+        "min": 1788642304,
+        "max": 1789851136,
+        "median": 1789121920.0
+      },
+      {
+        "name": "part-00057-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 475786,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00058-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 477232,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00059-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 477392,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789123584.0
+      },
+      {
+        "name": "part-00060-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 480649,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789130496.0
+      },
+      {
+        "name": "part-00061-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 485150,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789122688.0
+      },
+      {
+        "name": "part-00062-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 476855,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00063-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 471889,
+        "min": 1788642432,
+        "max": 1789851264,
+        "median": 1789121984.0
+      },
+      {
+        "name": "part-00064-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 485095,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789137600.0
+      },
+      {
+        "name": "part-00065-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 491905,
+        "min": 1788642816,
+        "max": 1789851520,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00066-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 484326,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789138880.0
+      },
+      {
+        "name": "part-00067-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 491505,
+        "min": 1788642560,
+        "max": 1789851264,
+        "median": 1789129472.0
+      },
+      {
+        "name": "part-00068-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 480395,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789130112.0
+      },
+      {
+        "name": "part-00069-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 486780,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789129408.0
+      },
+      {
+        "name": "part-00070-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 472240,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789118592.0
+      },
+      {
+        "name": "part-00071-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 479505,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122432.0
+      },
+      {
+        "name": "part-00072-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 472839,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789131392.0
+      },
+      {
+        "name": "part-00073-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 485484,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789139456.0
+      },
+      {
+        "name": "part-00074-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 483977,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789120576.0
+      },
+      {
+        "name": "part-00075-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 482130,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789129728.0
+      },
+      {
+        "name": "part-00076-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 488997,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789138944.0
+      },
+      {
+        "name": "part-00077-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 478278,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789128256.0
+      },
+      {
+        "name": "part-00078-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 482534,
+        "min": 1788642688,
+        "max": 1789850752,
+        "median": 1789121920.0
+      },
+      {
+        "name": "part-00079-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 467015,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00080-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 485583,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00081-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 473899,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789117568.0
+      },
+      {
+        "name": "part-00082-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481831,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00083-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 482860,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00084-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 481087,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00085-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 489744,
+        "min": 1788642304,
+        "max": 1789851008,
+        "median": 1789128960.0
+      },
+      {
+        "name": "part-00086-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6154,
+        "candidates": 483616,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136832.0
+      },
+      {
+        "name": "part-00087-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 466822,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789128960.0
+      },
+      {
+        "name": "part-00088-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 475421,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789129024.0
+      },
+      {
+        "name": "part-00089-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 493427,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789142656.0
+      },
+      {
+        "name": "part-00090-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 476423,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789131136.0
+      },
+      {
+        "name": "part-00091-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6159,
+        "candidates": 481645,
+        "min": 1788642688,
+        "max": 1789851648,
+        "median": 1789136384.0
+      },
+      {
+        "name": "part-00092-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 480959,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00093-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 490481,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00094-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 487321,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789123904.0
+      },
+      {
+        "name": "part-00095-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 475453,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789131264.0
+      },
+      {
+        "name": "part-00096-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 481904,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789119744.0
+      },
+      {
+        "name": "part-00097-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 485991,
+        "min": 1788642560,
+        "max": 1789851392,
+        "median": 1789137920.0
+      },
+      {
+        "name": "part-00098-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 491898,
+        "min": 1788642560,
+        "max": 1789851392,
+        "median": 1789121024.0
+      },
+      {
+        "name": "part-00099-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 473866,
+        "min": 1788642816,
+        "max": 1789851648,
+        "median": 1789118848.0
+      },
+      {
+        "name": "part-00100-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 488455,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136768.0
+      },
+      {
+        "name": "part-00101-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 490553,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00102-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 485973,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789128512.0
+      },
+      {
+        "name": "part-00103-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 487592,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789135872.0
+      },
+      {
+        "name": "part-00104-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 474687,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789128960.0
+      },
+      {
+        "name": "part-00105-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 493254,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789142400.0
+      },
+      {
+        "name": "part-00106-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 481561,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789119360.0
+      },
+      {
+        "name": "part-00107-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 486852,
+        "min": 1788642688,
+        "max": 1789851264,
+        "median": 1789120384.0
+      },
+      {
+        "name": "part-00108-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 479753,
+        "min": 1788642304,
+        "max": 1789851136,
+        "median": 1789123584.0
+      },
+      {
+        "name": "part-00109-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 476791,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789124160.0
+      },
+      {
+        "name": "part-00110-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 480241,
+        "min": 1788642304,
+        "max": 1789850880,
+        "median": 1789124160.0
+      },
+      {
+        "name": "part-00111-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 485701,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789118592.0
+      },
+      {
+        "name": "part-00112-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 478731,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789116544.0
+      },
+      {
+        "name": "part-00113-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 473543,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123712.0
+      },
+      {
+        "name": "part-00114-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 489371,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789121408.0
+      },
+      {
+        "name": "part-00115-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 488191,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789115776.0
+      },
+      {
+        "name": "part-00116-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 488574,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789138624.0
+      },
+      {
+        "name": "part-00117-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 475626,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00118-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 488238,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789131392.0
+      },
+      {
+        "name": "part-00119-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 486997,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789118592.0
+      },
+      {
+        "name": "part-00120-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 484983,
+        "min": 1788642560,
+        "max": 1789851392,
+        "median": 1789115136.0
+      },
+      {
+        "name": "part-00121-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 481288,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789123712.0
+      },
+      {
+        "name": "part-00122-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 485402,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789123712.0
+      },
+      {
+        "name": "part-00123-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 479417,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789136384.0
+      },
+      {
+        "name": "part-00124-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 488012,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789130816.0
+      },
+      {
+        "name": "part-00125-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 482638,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789118464.0
+      },
+      {
+        "name": "part-00126-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 482687,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00127-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 487389,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789142400.0
+      },
+      {
+        "name": "part-00128-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 481893,
+        "min": 1788642944,
+        "max": 1789851520,
+        "median": 1789137920.0
+      },
+      {
+        "name": "part-00129-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 487164,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789119616.0
+      },
+      {
+        "name": "part-00130-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 489828,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00131-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 492295,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00132-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 486713,
+        "min": 1788642688,
+        "max": 1789851008,
+        "median": 1789111808.0
+      },
+      {
+        "name": "part-00133-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 498180,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789141248.0
+      },
+      {
+        "name": "part-00134-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 473421,
+        "min": 1788642560,
+        "max": 1789851264,
+        "median": 1789128512.0
+      },
+      {
+        "name": "part-00135-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 484905,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789131072.0
+      },
+      {
+        "name": "part-00136-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 483980,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789143808.0
+      },
+      {
+        "name": "part-00137-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 484786,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789123584.0
+      },
+      {
+        "name": "part-00138-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 485937,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789119488.0
+      },
+      {
+        "name": "part-00139-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 479585,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789121792.0
+      },
+      {
+        "name": "part-00140-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 482906,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00141-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 483244,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789123968.0
+      },
+      {
+        "name": "part-00142-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 478172,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789122624.0
+      },
+      {
+        "name": "part-00143-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 489580,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789129920.0
+      },
+      {
+        "name": "part-00144-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 477704,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789141568.0
+      },
+      {
+        "name": "part-00145-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6182,
+        "candidates": 491343,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789116160.0
+      },
+      {
+        "name": "part-00146-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6181,
+        "candidates": 475093,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789123840.0
+      },
+      {
+        "name": "part-00147-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6181,
+        "candidates": 490589,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120256.0
+      },
+      {
+        "name": "part-00148-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6183,
+        "candidates": 486746,
+        "min": 1788642304,
+        "max": 1789851136,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00149-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6183,
+        "candidates": 493496,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789130496.0
+      },
+      {
+        "name": "part-00150-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6182,
+        "candidates": 468510,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789120000.0
+      },
+      {
+        "name": "part-00151-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6184,
+        "candidates": 483385,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789136576.0
+      },
+      {
+        "name": "part-00152-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6186,
+        "candidates": 499573,
+        "min": 1788642560,
+        "max": 1789851648,
+        "median": 1789120896.0
+      },
+      {
+        "name": "part-00153-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6185,
+        "candidates": 483375,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00154-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6188,
+        "candidates": 478410,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789135936.0
+      },
+      {
+        "name": "part-00155-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6189,
+        "candidates": 480847,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789129728.0
+      },
+      {
+        "name": "part-00156-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6188,
+        "candidates": 484815,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789143232.0
+      },
+      {
+        "name": "part-00157-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6188,
+        "candidates": 484130,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00158-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6189,
+        "candidates": 485564,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00159-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6188,
+        "candidates": 480029,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120576.0
+      },
+      {
+        "name": "part-00160-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6193,
+        "candidates": 490566,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789123200.0
+      },
+      {
+        "name": "part-00161-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6193,
+        "candidates": 495867,
+        "min": 1788642560,
+        "max": 1789851008,
+        "median": 1789139328.0
+      },
+      {
+        "name": "part-00162-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6197,
+        "candidates": 488367,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789140224.0
+      },
+      {
+        "name": "part-00163-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6195,
+        "candidates": 477755,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789129728.0
+      },
+      {
+        "name": "part-00164-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6195,
+        "candidates": 477943,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789116928.0
+      },
+      {
+        "name": "part-00165-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6195,
+        "candidates": 489714,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789128320.0
+      },
+      {
+        "name": "part-00166-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6193,
+        "candidates": 488438,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00167-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6193,
+        "candidates": 487515,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130752.0
+      },
+      {
+        "name": "part-00168-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6193,
+        "candidates": 490273,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789129472.0
+      },
+      {
+        "name": "part-00169-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6191,
+        "candidates": 487169,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00170-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6189,
+        "candidates": 484967,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789135744.0
+      },
+      {
+        "name": "part-00171-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6189,
+        "candidates": 480474,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00172-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6186,
+        "candidates": 491181,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00173-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6183,
+        "candidates": 483388,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789121152.0
+      },
+      {
+        "name": "part-00174-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6184,
+        "candidates": 476273,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128768.0
+      },
+      {
+        "name": "part-00175-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6187,
+        "candidates": 484515,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789122176.0
+      },
+      {
+        "name": "part-00176-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6189,
+        "candidates": 484827,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123840.0
+      },
+      {
+        "name": "part-00177-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6191,
+        "candidates": 487296,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789129600.0
+      },
+      {
+        "name": "part-00178-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6182,
+        "candidates": 492437,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789135424.0
+      },
+      {
+        "name": "part-00179-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6182,
+        "candidates": 486663,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00180-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6181,
+        "candidates": 485147,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00181-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6178,
+        "candidates": 476110,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789140608.0
+      },
+      {
+        "name": "part-00182-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6178,
+        "candidates": 467424,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00183-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 481406,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789118208.0
+      },
+      {
+        "name": "part-00184-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 488026,
+        "min": 1788642048,
+        "max": 1789850880,
+        "median": 1789136384.0
+      },
+      {
+        "name": "part-00185-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 487219,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789126336.0
+      },
+      {
+        "name": "part-00186-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 474836,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789135360.0
+      },
+      {
+        "name": "part-00187-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 476192,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789139200.0
+      },
+      {
+        "name": "part-00188-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 487531,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789142528.0
+      },
+      {
+        "name": "part-00189-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 482730,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00190-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6177,
+        "candidates": 484851,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789136128.0
+      },
+      {
+        "name": "part-00191-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 482852,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789121792.0
+      },
+      {
+        "name": "part-00192-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 482131,
+        "min": 1788642176,
+        "max": 1789851008,
+        "median": 1789131008.0
+      },
+      {
+        "name": "part-00193-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 482265,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789135936.0
+      },
+      {
+        "name": "part-00194-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 481846,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789113088.0
+      },
+      {
+        "name": "part-00195-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 483122,
+        "min": 1788642688,
+        "max": 1789851392,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00196-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 478133,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00197-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 482971,
+        "min": 1788642176,
+        "max": 1789851008,
+        "median": 1789130496.0
+      },
+      {
+        "name": "part-00198-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 471271,
+        "min": 1788642048,
+        "max": 1789850880,
+        "median": 1789131264.0
+      },
+      {
+        "name": "part-00199-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 480085,
+        "min": 1788643584,
+        "max": 1789851392,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00200-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 478446,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00201-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 475841,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789119744.0
+      },
+      {
+        "name": "part-00202-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 472641,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789135808.0
+      },
+      {
+        "name": "part-00203-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 487329,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789139584.0
+      },
+      {
+        "name": "part-00204-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 486627,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789140864.0
+      },
+      {
+        "name": "part-00205-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6159,
+        "candidates": 483399,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789116544.0
+      },
+      {
+        "name": "part-00206-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 481902,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789136960.0
+      },
+      {
+        "name": "part-00207-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 478754,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789119104.0
+      },
+      {
+        "name": "part-00208-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 494768,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00209-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 480084,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789139840.0
+      },
+      {
+        "name": "part-00210-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 484893,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00211-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 481709,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789124352.0
+      },
+      {
+        "name": "part-00212-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 485142,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789119360.0
+      },
+      {
+        "name": "part-00213-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 480446,
+        "min": 1788642304,
+        "max": 1789851136,
+        "median": 1789124352.0
+      },
+      {
+        "name": "part-00214-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 487805,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789135424.0
+      },
+      {
+        "name": "part-00215-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 482192,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135680.0
+      },
+      {
+        "name": "part-00216-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 481219,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789137664.0
+      },
+      {
+        "name": "part-00217-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 473326,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789129792.0
+      },
+      {
+        "name": "part-00218-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 483185,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789118336.0
+      },
+      {
+        "name": "part-00219-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 474973,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789129792.0
+      },
+      {
+        "name": "part-00220-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 472269,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789139136.0
+      },
+      {
+        "name": "part-00221-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 484134,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789136000.0
+      },
+      {
+        "name": "part-00222-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 488579,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789137344.0
+      },
+      {
+        "name": "part-00223-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 473407,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789119232.0
+      },
+      {
+        "name": "part-00224-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 484716,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00225-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 491455,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789138944.0
+      },
+      {
+        "name": "part-00226-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 476707,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789121024.0
+      },
+      {
+        "name": "part-00227-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 483565,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789138688.0
+      },
+      {
+        "name": "part-00228-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 478790,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789139968.0
+      },
+      {
+        "name": "part-00229-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 489123,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789120128.0
+      },
+      {
+        "name": "part-00230-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 485258,
+        "min": 1788643072,
+        "max": 1789851520,
+        "median": 1789138304.0
+      },
+      {
+        "name": "part-00231-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 490264,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789137280.0
+      },
+      {
+        "name": "part-00232-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 485870,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789138816.0
+      },
+      {
+        "name": "part-00233-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 491851,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789119744.0
+      },
+      {
+        "name": "part-00234-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 476830,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789141760.0
+      },
+      {
+        "name": "part-00235-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 479849,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789120704.0
+      },
+      {
+        "name": "part-00236-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 480084,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789139136.0
+      },
+      {
+        "name": "part-00237-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 478160,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128320.0
+      },
+      {
+        "name": "part-00238-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 485037,
+        "min": 1788642560,
+        "max": 1789851648,
+        "median": 1789137792.0
+      },
+      {
+        "name": "part-00239-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 481173,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789138688.0
+      },
+      {
+        "name": "part-00240-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 481634,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789128192.0
+      },
+      {
+        "name": "part-00241-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 490977,
+        "min": 1788642176,
+        "max": 1789851648,
+        "median": 1789121280.0
+      },
+      {
+        "name": "part-00242-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 491664,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789140928.0
+      },
+      {
+        "name": "part-00243-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 484561,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789140096.0
+      },
+      {
+        "name": "part-00244-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 491722,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128704.0
+      },
+      {
+        "name": "part-00245-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6173,
+        "candidates": 495511,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789124352.0
+      },
+      {
+        "name": "part-00246-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 482765,
+        "min": 1788642176,
+        "max": 1789850752,
+        "median": 1789130752.0
+      },
+      {
+        "name": "part-00247-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 489189,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789128704.0
+      },
+      {
+        "name": "part-00248-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 483286,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789116160.0
+      },
+      {
+        "name": "part-00249-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 470580,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789137280.0
+      },
+      {
+        "name": "part-00250-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 489970,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789121856.0
+      },
+      {
+        "name": "part-00251-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 487574,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789137984.0
+      },
+      {
+        "name": "part-00252-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 477940,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789118976.0
+      },
+      {
+        "name": "part-00253-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 485478,
+        "min": 1788642816,
+        "max": 1789851648,
+        "median": 1789122816.0
+      },
+      {
+        "name": "part-00254-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 486659,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789122304.0
+      },
+      {
+        "name": "part-00255-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 486317,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789126144.0
+      },
+      {
+        "name": "part-00256-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 483558,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789117824.0
+      },
+      {
+        "name": "part-00257-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 476343,
+        "min": 1788642688,
+        "max": 1789851264,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00258-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 487573,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789120448.0
+      },
+      {
+        "name": "part-00259-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 483615,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789118720.0
+      },
+      {
+        "name": "part-00260-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6171,
+        "candidates": 486295,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789123072.0
+      },
+      {
+        "name": "part-00261-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6172,
+        "candidates": 483544,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789140160.0
+      },
+      {
+        "name": "part-00262-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 486053,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789120768.0
+      },
+      {
+        "name": "part-00263-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 478944,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789123264.0
+      },
+      {
+        "name": "part-00264-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 486004,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789111040.0
+      },
+      {
+        "name": "part-00265-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6176,
+        "candidates": 475232,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789120192.0
+      },
+      {
+        "name": "part-00266-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6175,
+        "candidates": 483409,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789116544.0
+      },
+      {
+        "name": "part-00267-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 487332,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789123392.0
+      },
+      {
+        "name": "part-00268-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6174,
+        "candidates": 494894,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789142656.0
+      },
+      {
+        "name": "part-00269-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6170,
+        "candidates": 478570,
+        "min": 1788642944,
+        "max": 1789851520,
+        "median": 1789130432.0
+      },
+      {
+        "name": "part-00270-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 486035,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00271-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 492640,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789137408.0
+      },
+      {
+        "name": "part-00272-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 479751,
+        "min": 1788643072,
+        "max": 1789851392,
+        "median": 1789126080.0
+      },
+      {
+        "name": "part-00273-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6159,
+        "candidates": 469822,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00274-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6157,
+        "candidates": 481201,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789136768.0
+      },
+      {
+        "name": "part-00275-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 482332,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789118208.0
+      },
+      {
+        "name": "part-00276-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 477955,
+        "min": 1788642048,
+        "max": 1789851648,
+        "median": 1789123584.0
+      },
+      {
+        "name": "part-00277-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6159,
+        "candidates": 484435,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135872.0
+      },
+      {
+        "name": "part-00278-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 481325,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00279-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6157,
+        "candidates": 481286,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789120896.0
+      },
+      {
+        "name": "part-00280-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 476375,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789124288.0
+      },
+      {
+        "name": "part-00281-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 488022,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789137984.0
+      },
+      {
+        "name": "part-00282-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6153,
+        "candidates": 486300,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789135872.0
+      },
+      {
+        "name": "part-00283-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6154,
+        "candidates": 485977,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789124160.0
+      },
+      {
+        "name": "part-00284-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 483624,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789137408.0
+      },
+      {
+        "name": "part-00285-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6157,
+        "candidates": 483865,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789124224.0
+      },
+      {
+        "name": "part-00286-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 480857,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789138560.0
+      },
+      {
+        "name": "part-00287-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 480286,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00288-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 491239,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789152768.0
+      },
+      {
+        "name": "part-00289-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6146,
+        "candidates": 475621,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789131008.0
+      },
+      {
+        "name": "part-00290-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 474456,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00291-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 474740,
+        "min": 1788642304,
+        "max": 1789851008,
+        "median": 1789121664.0
+      },
+      {
+        "name": "part-00292-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 491507,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789119232.0
+      },
+      {
+        "name": "part-00293-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 481629,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789123072.0
+      },
+      {
+        "name": "part-00294-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 462933,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00295-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 474150,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789138048.0
+      },
+      {
+        "name": "part-00296-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 479342,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789131072.0
+      },
+      {
+        "name": "part-00297-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 482931,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789138688.0
+      },
+      {
+        "name": "part-00298-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 478429,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789140992.0
+      },
+      {
+        "name": "part-00299-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 488789,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789118976.0
+      },
+      {
+        "name": "part-00300-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 482947,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136512.0
+      },
+      {
+        "name": "part-00301-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 479418,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789128384.0
+      },
+      {
+        "name": "part-00302-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 474637,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789137920.0
+      },
+      {
+        "name": "part-00303-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 478307,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120832.0
+      },
+      {
+        "name": "part-00304-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 470991,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789130112.0
+      },
+      {
+        "name": "part-00305-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 483838,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122304.0
+      },
+      {
+        "name": "part-00306-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 483248,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789135616.0
+      },
+      {
+        "name": "part-00307-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 476722,
+        "min": 1788642048,
+        "max": 1789850880,
+        "median": 1789121408.0
+      },
+      {
+        "name": "part-00308-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 469512,
+        "min": 1788642688,
+        "max": 1789851008,
+        "median": 1789117824.0
+      },
+      {
+        "name": "part-00309-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 484782,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789140480.0
+      },
+      {
+        "name": "part-00310-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 479308,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00311-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 480806,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789135936.0
+      },
+      {
+        "name": "part-00312-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 477459,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130112.0
+      },
+      {
+        "name": "part-00313-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 483815,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789138048.0
+      },
+      {
+        "name": "part-00314-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 487981,
+        "min": 1788642048,
+        "max": 1789850880,
+        "median": 1789123456.0
+      },
+      {
+        "name": "part-00315-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 495124,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129088.0
+      },
+      {
+        "name": "part-00316-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 473789,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123456.0
+      },
+      {
+        "name": "part-00317-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 482024,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00318-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 485101,
+        "min": 1788642432,
+        "max": 1789851136,
+        "median": 1789122496.0
+      },
+      {
+        "name": "part-00319-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 472221,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789135872.0
+      },
+      {
+        "name": "part-00320-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 480131,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789130752.0
+      },
+      {
+        "name": "part-00321-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 482234,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789140224.0
+      },
+      {
+        "name": "part-00322-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 489735,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789123264.0
+      },
+      {
+        "name": "part-00323-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 479804,
+        "min": 1788642176,
+        "max": 1789851008,
+        "median": 1789129600.0
+      },
+      {
+        "name": "part-00324-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 486390,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789141376.0
+      },
+      {
+        "name": "part-00325-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 480322,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789144320.0
+      },
+      {
+        "name": "part-00326-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 481901,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789135680.0
+      },
+      {
+        "name": "part-00327-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 489919,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789123456.0
+      },
+      {
+        "name": "part-00328-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 478978,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789115840.0
+      },
+      {
+        "name": "part-00329-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 469361,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789119680.0
+      },
+      {
+        "name": "part-00330-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 476520,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789136320.0
+      },
+      {
+        "name": "part-00331-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 480802,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789123328.0
+      },
+      {
+        "name": "part-00332-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 485371,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789131136.0
+      },
+      {
+        "name": "part-00333-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 488022,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789128768.0
+      },
+      {
+        "name": "part-00334-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 480937,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00335-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 479231,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789121024.0
+      },
+      {
+        "name": "part-00336-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 476839,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789131200.0
+      },
+      {
+        "name": "part-00337-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 483980,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789122880.0
+      },
+      {
+        "name": "part-00338-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 477103,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789118592.0
+      },
+      {
+        "name": "part-00339-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 482890,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135360.0
+      },
+      {
+        "name": "part-00340-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 482806,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789139328.0
+      },
+      {
+        "name": "part-00341-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 482458,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789129408.0
+      },
+      {
+        "name": "part-00342-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 480831,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136000.0
+      },
+      {
+        "name": "part-00343-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 479287,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789121728.0
+      },
+      {
+        "name": "part-00344-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 471979,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789139328.0
+      },
+      {
+        "name": "part-00345-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 487296,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789131264.0
+      },
+      {
+        "name": "part-00346-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 480955,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122176.0
+      },
+      {
+        "name": "part-00347-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 477131,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789135424.0
+      },
+      {
+        "name": "part-00348-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 478298,
+        "min": 1788642560,
+        "max": 1789851136,
+        "median": 1789119872.0
+      },
+      {
+        "name": "part-00349-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 491126,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789133312.0
+      },
+      {
+        "name": "part-00350-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 482806,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789138560.0
+      },
+      {
+        "name": "part-00351-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 483371,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789112320.0
+      },
+      {
+        "name": "part-00352-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 479382,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789130496.0
+      },
+      {
+        "name": "part-00353-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 484431,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00354-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 480849,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789122688.0
+      },
+      {
+        "name": "part-00355-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 472349,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789124224.0
+      },
+      {
+        "name": "part-00356-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 484105,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789136640.0
+      },
+      {
+        "name": "part-00357-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 474326,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789120896.0
+      },
+      {
+        "name": "part-00358-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 477634,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789135872.0
+      },
+      {
+        "name": "part-00359-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 478384,
+        "min": 1788642048,
+        "max": 1789850752,
+        "median": 1789129152.0
+      },
+      {
+        "name": "part-00360-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 487052,
+        "min": 1788642944,
+        "max": 1789851264,
+        "median": 1789130368.0
+      },
+      {
+        "name": "part-00361-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481395,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130176.0
+      },
+      {
+        "name": "part-00362-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481497,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789129664.0
+      },
+      {
+        "name": "part-00363-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 482669,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789123776.0
+      },
+      {
+        "name": "part-00364-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 492340,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789141568.0
+      },
+      {
+        "name": "part-00365-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 489478,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789142144.0
+      },
+      {
+        "name": "part-00366-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 477155,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789128960.0
+      },
+      {
+        "name": "part-00367-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 489786,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789119360.0
+      },
+      {
+        "name": "part-00368-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 489790,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789138496.0
+      },
+      {
+        "name": "part-00369-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 476067,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789122688.0
+      },
+      {
+        "name": "part-00370-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 480120,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00371-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 480613,
+        "min": 1788642176,
+        "max": 1789850752,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00372-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 482918,
+        "min": 1788642176,
+        "max": 1789850496,
+        "median": 1789131520.0
+      },
+      {
+        "name": "part-00373-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481498,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789140160.0
+      },
+      {
+        "name": "part-00374-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481266,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789137216.0
+      },
+      {
+        "name": "part-00375-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 481938,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789117568.0
+      },
+      {
+        "name": "part-00376-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6152,
+        "candidates": 475785,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789123840.0
+      },
+      {
+        "name": "part-00377-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6154,
+        "candidates": 493596,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789133312.0
+      },
+      {
+        "name": "part-00378-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 476053,
+        "min": 1788642304,
+        "max": 1789851008,
+        "median": 1789135616.0
+      },
+      {
+        "name": "part-00379-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 475834,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789140096.0
+      },
+      {
+        "name": "part-00380-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 489884,
+        "min": 1788642560,
+        "max": 1789851520,
+        "median": 1789139264.0
+      },
+      {
+        "name": "part-00381-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 482625,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789120000.0
+      },
+      {
+        "name": "part-00382-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 477218,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789141312.0
+      },
+      {
+        "name": "part-00383-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 488698,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123136.0
+      },
+      {
+        "name": "part-00384-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 489698,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00385-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6157,
+        "candidates": 491543,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120000.0
+      },
+      {
+        "name": "part-00386-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 481878,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00387-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 490275,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00388-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 478428,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00389-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 494552,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00390-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 475166,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00391-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 480083,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789135424.0
+      },
+      {
+        "name": "part-00392-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6169,
+        "candidates": 490481,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129600.0
+      },
+      {
+        "name": "part-00393-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 485442,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789121344.0
+      },
+      {
+        "name": "part-00394-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 475479,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00395-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6168,
+        "candidates": 484184,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789130432.0
+      },
+      {
+        "name": "part-00396-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 488107,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789130880.0
+      },
+      {
+        "name": "part-00397-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6167,
+        "candidates": 494242,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00398-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6166,
+        "candidates": 475169,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135488.0
+      },
+      {
+        "name": "part-00399-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 473893,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789123840.0
+      },
+      {
+        "name": "part-00400-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 489640,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120640.0
+      },
+      {
+        "name": "part-00401-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 478931,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789130624.0
+      },
+      {
+        "name": "part-00402-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 484036,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789139200.0
+      },
+      {
+        "name": "part-00403-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6165,
+        "candidates": 477934,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789123200.0
+      },
+      {
+        "name": "part-00404-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 477401,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789121408.0
+      },
+      {
+        "name": "part-00405-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 478900,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789122816.0
+      },
+      {
+        "name": "part-00406-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 478809,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00407-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 476276,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789129856.0
+      },
+      {
+        "name": "part-00408-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 476284,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789128960.0
+      },
+      {
+        "name": "part-00409-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6163,
+        "candidates": 489276,
+        "min": 1788642176,
+        "max": 1789851008,
+        "median": 1789137152.0
+      },
+      {
+        "name": "part-00410-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6164,
+        "candidates": 485361,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789123712.0
+      },
+      {
+        "name": "part-00411-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6161,
+        "candidates": 486411,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789139456.0
+      },
+      {
+        "name": "part-00412-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6162,
+        "candidates": 471293,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789121920.0
+      },
+      {
+        "name": "part-00413-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 488457,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789131264.0
+      },
+      {
+        "name": "part-00414-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 486317,
+        "min": 1788642176,
+        "max": 1789850752,
+        "median": 1789124096.0
+      },
+      {
+        "name": "part-00415-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 493151,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789122176.0
+      },
+      {
+        "name": "part-00416-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6160,
+        "candidates": 486156,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789139584.0
+      },
+      {
+        "name": "part-00417-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6159,
+        "candidates": 481051,
+        "min": 1788642176,
+        "max": 1789850880,
+        "median": 1789135488.0
+      },
+      {
+        "name": "part-00418-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 481397,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789124096.0
+      },
+      {
+        "name": "part-00419-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 481706,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789139968.0
+      },
+      {
+        "name": "part-00420-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6158,
+        "candidates": 489192,
+        "min": 1788642816,
+        "max": 1789851520,
+        "median": 1789128064.0
+      },
+      {
+        "name": "part-00421-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 493767,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789136896.0
+      },
+      {
+        "name": "part-00422-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 484211,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789140352.0
+      },
+      {
+        "name": "part-00423-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6156,
+        "candidates": 485163,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789135552.0
+      },
+      {
+        "name": "part-00424-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 484300,
+        "min": 1788642304,
+        "max": 1789850752,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00425-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6154,
+        "candidates": 482398,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789121600.0
+      },
+      {
+        "name": "part-00426-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 483957,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00427-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6155,
+        "candidates": 483149,
+        "min": 1788643840,
+        "max": 1789851520,
+        "median": 1789135744.0
+      },
+      {
+        "name": "part-00428-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 476791,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789139072.0
+      },
+      {
+        "name": "part-00429-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 481827,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789122176.0
+      },
+      {
+        "name": "part-00430-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 480893,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789137024.0
+      },
+      {
+        "name": "part-00431-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 477619,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789120192.0
+      },
+      {
+        "name": "part-00432-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6152,
+        "candidates": 491357,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789139968.0
+      },
+      {
+        "name": "part-00433-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 469548,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789123712.0
+      },
+      {
+        "name": "part-00434-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 480425,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789136832.0
+      },
+      {
+        "name": "part-00435-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 484559,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789124352.0
+      },
+      {
+        "name": "part-00436-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6143,
+        "candidates": 483739,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00437-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 472061,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128896.0
+      },
+      {
+        "name": "part-00438-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 476137,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789130048.0
+      },
+      {
+        "name": "part-00439-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 488803,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00440-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 483329,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789128128.0
+      },
+      {
+        "name": "part-00441-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 474796,
+        "min": 1788642176,
+        "max": 1789851136,
+        "median": 1789135680.0
+      },
+      {
+        "name": "part-00442-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 482265,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129728.0
+      },
+      {
+        "name": "part-00443-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6147,
+        "candidates": 491795,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789129472.0
+      },
+      {
+        "name": "part-00444-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 478951,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789118848.0
+      },
+      {
+        "name": "part-00445-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 473127,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789139584.0
+      },
+      {
+        "name": "part-00446-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 492375,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129472.0
+      },
+      {
+        "name": "part-00447-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 481650,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789121792.0
+      },
+      {
+        "name": "part-00448-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 480360,
+        "min": 1788642432,
+        "max": 1789851008,
+        "median": 1789113856.0
+      },
+      {
+        "name": "part-00449-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 493250,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00450-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6149,
+        "candidates": 478095,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789143936.0
+      },
+      {
+        "name": "part-00451-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 485160,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789137408.0
+      },
+      {
+        "name": "part-00452-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 476407,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129600.0
+      },
+      {
+        "name": "part-00453-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6151,
+        "candidates": 481435,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789139584.0
+      },
+      {
+        "name": "part-00454-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6150,
+        "candidates": 475199,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789123072.0
+      },
+      {
+        "name": "part-00455-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6148,
+        "candidates": 480753,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789122240.0
+      },
+      {
+        "name": "part-00456-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6145,
+        "candidates": 480091,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789121024.0
+      },
+      {
+        "name": "part-00457-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6144,
+        "candidates": 478157,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789139776.0
+      },
+      {
+        "name": "part-00458-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 474046,
+        "min": 1788642048,
+        "max": 1789851008,
+        "median": 1789122688.0
+      },
+      {
+        "name": "part-00459-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 493393,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789136000.0
+      },
+      {
+        "name": "part-00460-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 482889,
+        "min": 1788642816,
+        "max": 1789851520,
+        "median": 1789143040.0
+      },
+      {
+        "name": "part-00461-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 484528,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789129088.0
+      },
+      {
+        "name": "part-00462-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 484108,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789130240.0
+      },
+      {
+        "name": "part-00463-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6141,
+        "candidates": 482311,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00464-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6140,
+        "candidates": 489509,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789119680.0
+      },
+      {
+        "name": "part-00465-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 480490,
+        "min": 1788643072,
+        "max": 1789851520,
+        "median": 1789123840.0
+      },
+      {
+        "name": "part-00466-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6142,
+        "candidates": 466317,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789131456.0
+      },
+      {
+        "name": "part-00467-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 477563,
+        "min": 1788642304,
+        "max": 1789850752,
+        "median": 1789137152.0
+      },
+      {
+        "name": "part-00468-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 480518,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789137792.0
+      },
+      {
+        "name": "part-00469-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 488198,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789124352.0
+      },
+      {
+        "name": "part-00470-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 473460,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789130112.0
+      },
+      {
+        "name": "part-00471-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 477637,
+        "min": 1788642304,
+        "max": 1789851392,
+        "median": 1789124160.0
+      },
+      {
+        "name": "part-00472-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 478688,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789121216.0
+      },
+      {
+        "name": "part-00473-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 473508,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789129216.0
+      },
+      {
+        "name": "part-00474-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 479673,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789124096.0
+      },
+      {
+        "name": "part-00475-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 481357,
+        "min": 1788642688,
+        "max": 1789851520,
+        "median": 1789142784.0
+      },
+      {
+        "name": "part-00476-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 472370,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789123200.0
+      },
+      {
+        "name": "part-00477-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 468912,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00478-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 464759,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789120256.0
+      },
+      {
+        "name": "part-00479-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 481518,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789137984.0
+      },
+      {
+        "name": "part-00480-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 490865,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789137152.0
+      },
+      {
+        "name": "part-00481-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 480964,
+        "min": 1788642304,
+        "max": 1789851648,
+        "median": 1789131456.0
+      },
+      {
+        "name": "part-00482-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 486106,
+        "min": 1788642048,
+        "max": 1789851136,
+        "median": 1789129152.0
+      },
+      {
+        "name": "part-00483-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 479863,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00484-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 480609,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789120768.0
+      },
+      {
+        "name": "part-00485-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 485239,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789135744.0
+      },
+      {
+        "name": "part-00486-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6130,
+        "candidates": 478367,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129088.0
+      },
+      {
+        "name": "part-00487-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 484049,
+        "min": 1788642048,
+        "max": 1789851392,
+        "median": 1789124224.0
+      },
+      {
+        "name": "part-00488-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 484235,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789145664.0
+      },
+      {
+        "name": "part-00489-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 484277,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789136960.0
+      },
+      {
+        "name": "part-00490-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 485843,
+        "min": 1788642432,
+        "max": 1789851392,
+        "median": 1789128448.0
+      },
+      {
+        "name": "part-00491-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 477288,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00492-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 477830,
+        "min": 1788642304,
+        "max": 1789850880,
+        "median": 1789119872.0
+      },
+      {
+        "name": "part-00493-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6137,
+        "candidates": 483620,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789129728.0
+      },
+      {
+        "name": "part-00494-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6139,
+        "candidates": 473816,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789129984.0
+      },
+      {
+        "name": "part-00495-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6138,
+        "candidates": 481689,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789140096.0
+      },
+      {
+        "name": "part-00496-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6136,
+        "candidates": 474443,
+        "min": 1788642304,
+        "max": 1789851264,
+        "median": 1789128576.0
+      },
+      {
+        "name": "part-00497-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 480165,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789123456.0
+      },
+      {
+        "name": "part-00498-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6135,
+        "candidates": 480032,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789124096.0
+      },
+      {
+        "name": "part-00499-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 473348,
+        "min": 1788642048,
+        "max": 1789851264,
+        "median": 1789128704.0
+      },
+      {
+        "name": "part-00500-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6132,
+        "candidates": 475376,
+        "min": 1788642432,
+        "max": 1789851520,
+        "median": 1789119680.0
+      },
+      {
+        "name": "part-00501-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 474569,
+        "min": 1788642432,
+        "max": 1789851264,
+        "median": 1789122560.0
+      },
+      {
+        "name": "part-00502-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 479567,
+        "min": 1788642176,
+        "max": 1789851520,
+        "median": 1789123456.0
+      },
+      {
+        "name": "part-00503-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6130,
+        "candidates": 472722,
+        "min": 1788642176,
+        "max": 1789851264,
+        "median": 1789122048.0
+      },
+      {
+        "name": "part-00504-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6130,
+        "candidates": 482272,
+        "min": 1788642688,
+        "max": 1789851392,
+        "median": 1789128384.0
+      },
+      {
+        "name": "part-00505-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 484489,
+        "min": 1788642048,
+        "max": 1789850624,
+        "median": 1789137536.0
+      },
+      {
+        "name": "part-00506-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6131,
+        "candidates": 487900,
+        "min": 1788642304,
+        "max": 1789851008,
+        "median": 1789116288.0
+      },
+      {
+        "name": "part-00507-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 482078,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789122944.0
+      },
+      {
+        "name": "part-00508-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 485289,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789120000.0
+      },
+      {
+        "name": "part-00509-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6134,
+        "candidates": 469864,
+        "min": 1788642176,
+        "max": 1789851392,
+        "median": 1789133440.0
+      },
+      {
+        "name": "part-00510-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 481291,
+        "min": 1788642304,
+        "max": 1789851520,
+        "median": 1789138944.0
+      },
+      {
+        "name": "part-00511-e3428b2d-e8b5-4109-8f1d-0bb6189ed749-c000.zstd.parquet",
+        "feeds": 6133,
+        "candidates": 481786,
+        "min": 1788642048,
+        "max": 1789851520,
+        "median": 1789122176.0
+      }
+    ],
+    "feeds": 3151208,
+    "candidates": 246745836,
+    "start": 1788642048,
+    "end": 1789851648,
+    "days": [
+      {
+        "day": 20701,
+        "feeds": 14924,
+        "candidates": 1317217,
+        "min": 1788642048,
+        "max": 1788652672
+      },
+      {
+        "day": 20702,
+        "feeds": 291720,
+        "candidates": 23764997,
+        "min": 1788652800,
+        "max": 1788739072
+      },
+      {
+        "day": 20703,
+        "feeds": 278685,
+        "candidates": 21979889,
+        "min": 1788739200,
+        "max": 1788825472
+      },
+      {
+        "day": 20704,
+        "feeds": 292777,
+        "candidates": 23095052,
+        "min": 1788825600,
+        "max": 1788911872
+      },
+      {
+        "day": 20705,
+        "feeds": 285929,
+        "candidates": 21945283,
+        "min": 1788912000,
+        "max": 1788998272
+      },
+      {
+        "day": 20706,
+        "feeds": 283125,
+        "candidates": 21458256,
+        "min": 1788998400,
+        "max": 1789084672
+      },
+      {
+        "day": 20707,
+        "feeds": 247575,
+        "candidates": 19202494,
+        "min": 1789084800,
+        "max": 1789171072
+      },
+      {
+        "day": 20708,
+        "feeds": 204189,
+        "candidates": 16090440,
+        "min": 1789171200,
+        "max": 1789257472
+      },
+      {
+        "day": 20709,
+        "feeds": 263061,
+        "candidates": 20998641,
+        "min": 1789257600,
+        "max": 1789343872
+      },
+      {
+        "day": 20710,
+        "feeds": 230459,
+        "candidates": 17761100,
+        "min": 1789344000,
+        "max": 1789419648
+      },
+      {
+        "day": 20712,
+        "feeds": 13327,
+        "candidates": 1147190,
+        "min": 1789592448,
+        "max": 1789603072
+      },
+      {
+        "day": 20713,
+        "feeds": 269288,
+        "candidates": 20684955,
+        "min": 1789603200,
+        "max": 1789689472
+      },
+      {
+        "day": 20714,
+        "feeds": 257312,
+        "candidates": 20020756,
+        "min": 1789689600,
+        "max": 1789775872
+      },
+      {
+        "day": 20715,
+        "feeds": 218837,
+        "candidates": 17279566,
+        "min": 1789776000,
+        "max": 1789851648
+      }
+    ],
+    "start_utc": "2026-09-05T21:00:48+00:00",
+    "end_utc": "2026-09-19T21:00:48+00:00",
+    "early_feeds": 945362,
+    "early_cands": 75255557,
+    "all_no_past_exact_feeds": 864810,
+    "all_no_past_exact_cands": 68988504,
+    "all_no_past_utc_day_feeds": 878106,
+    "all_no_past_utc_day_cands": 70157155,
+    "all_no_crossfit_utc_day_feeds": 0,
+    "all_no_crossfit_utc_day_cands": 0,
+    "early_no_past_exact_feeds": 864810,
+    "early_no_past_exact_cands": 68988504,
+    "early_no_past_utc_day_feeds": 878106,
+    "early_no_past_utc_day_cands": 70157155,
+    "early_no_crossfit_utc_day_feeds": 0,
+    "early_no_crossfit_utc_day_cands": 0,
+    "overlap_adjacent": 511,
+    "ascending_disjoint": 0,
+    "descending_disjoint": 0
+  },
+  "val": {
+    "shards": [
+      {
+        "name": "part-00000-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 218,
+        "candidates": 18461,
+        "min": 1790028416,
+        "max": 1790282496,
+        "median": 1790095872.0
+      },
+      {
+        "name": "part-00001-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 22443,
+        "min": 1790025728,
+        "max": 1790283520,
+        "median": 1790107264.0
+      },
+      {
+        "name": "part-00002-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 222,
+        "candidates": 20272,
+        "min": 1790025472,
+        "max": 1790283520,
+        "median": 1790105920.0
+      },
+      {
+        "name": "part-00003-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 20569,
+        "min": 1790027136,
+        "max": 1790281728,
+        "median": 1790100864.0
+      },
+      {
+        "name": "part-00004-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 223,
+        "candidates": 21294,
+        "min": 1790025984,
+        "max": 1790283136,
+        "median": 1790102016.0
+      },
+      {
+        "name": "part-00005-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 215,
+        "candidates": 21066,
+        "min": 1790025600,
+        "max": 1790283392,
+        "median": 1790100480.0
+      },
+      {
+        "name": "part-00006-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 21523,
+        "min": 1790025984,
+        "max": 1790282496,
+        "median": 1790109568.0
+      },
+      {
+        "name": "part-00007-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 222,
+        "candidates": 22182,
+        "min": 1790026880,
+        "max": 1790283008,
+        "median": 1790103104.0
+      },
+      {
+        "name": "part-00008-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 218,
+        "candidates": 20313,
+        "min": 1790026112,
+        "max": 1790282624,
+        "median": 1790108224.0
+      },
+      {
+        "name": "part-00009-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 215,
+        "candidates": 18574,
+        "min": 1790025472,
+        "max": 1790283264,
+        "median": 1790110464.0
+      },
+      {
+        "name": "part-00010-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 215,
+        "candidates": 21677,
+        "min": 1790024576,
+        "max": 1790282496,
+        "median": 1790202368.0
+      },
+      {
+        "name": "part-00011-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 22282,
+        "min": 1790025600,
+        "max": 1790283264,
+        "median": 1790102400.0
+      },
+      {
+        "name": "part-00012-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 20891,
+        "min": 1790025088,
+        "max": 1790281600,
+        "median": 1790095616.0
+      },
+      {
+        "name": "part-00013-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 225,
+        "candidates": 21592,
+        "min": 1790030208,
+        "max": 1790283392,
+        "median": 1790223232.0
+      },
+      {
+        "name": "part-00014-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 229,
+        "candidates": 21846,
+        "min": 1790024832,
+        "max": 1790281984,
+        "median": 1790197632.0
+      },
+      {
+        "name": "part-00015-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 231,
+        "candidates": 20409,
+        "min": 1790028288,
+        "max": 1790282880,
+        "median": 1790094464.0
+      },
+      {
+        "name": "part-00016-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 232,
+        "candidates": 20755,
+        "min": 1790024576,
+        "max": 1790276736,
+        "median": 1790101184.0
+      },
+      {
+        "name": "part-00017-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 231,
+        "candidates": 23132,
+        "min": 1790024704,
+        "max": 1790283392,
+        "median": 1790106112.0
+      },
+      {
+        "name": "part-00018-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 233,
+        "candidates": 22320,
+        "min": 1790024576,
+        "max": 1790282496,
+        "median": 1790198016.0
+      },
+      {
+        "name": "part-00019-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 234,
+        "candidates": 21202,
+        "min": 1790024960,
+        "max": 1790282752,
+        "median": 1790107072.0
+      },
+      {
+        "name": "part-00020-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 234,
+        "candidates": 21607,
+        "min": 1790025088,
+        "max": 1790282240,
+        "median": 1790108544.0
+      },
+      {
+        "name": "part-00021-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 234,
+        "candidates": 21459,
+        "min": 1790025216,
+        "max": 1790282112,
+        "median": 1790105408.0
+      },
+      {
+        "name": "part-00022-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 233,
+        "candidates": 23425,
+        "min": 1790027136,
+        "max": 1790283264,
+        "median": 1790110720.0
+      },
+      {
+        "name": "part-00023-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 235,
+        "candidates": 24153,
+        "min": 1790024960,
+        "max": 1790283264,
+        "median": 1790197632.0
+      },
+      {
+        "name": "part-00024-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 232,
+        "candidates": 21305,
+        "min": 1790028288,
+        "max": 1790283264,
+        "median": 1790154112.0
+      },
+      {
+        "name": "part-00025-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 231,
+        "candidates": 24558,
+        "min": 1790025984,
+        "max": 1790280704,
+        "median": 1790108032.0
+      },
+      {
+        "name": "part-00026-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 232,
+        "candidates": 21152,
+        "min": 1790024448,
+        "max": 1790283392,
+        "median": 1790108608.0
+      },
+      {
+        "name": "part-00027-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 233,
+        "candidates": 23059,
+        "min": 1790025728,
+        "max": 1790283392,
+        "median": 1790200192.0
+      },
+      {
+        "name": "part-00028-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 230,
+        "candidates": 24076,
+        "min": 1790026496,
+        "max": 1790282496,
+        "median": 1790107200.0
+      },
+      {
+        "name": "part-00029-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 232,
+        "candidates": 23111,
+        "min": 1790026880,
+        "max": 1790283520,
+        "median": 1790216576.0
+      },
+      {
+        "name": "part-00030-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 231,
+        "candidates": 21553,
+        "min": 1790027392,
+        "max": 1790279296,
+        "median": 1790201600.0
+      },
+      {
+        "name": "part-00031-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 229,
+        "candidates": 21836,
+        "min": 1790024448,
+        "max": 1790281216,
+        "median": 1790103424.0
+      },
+      {
+        "name": "part-00032-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 227,
+        "candidates": 24100,
+        "min": 1790025216,
+        "max": 1790282752,
+        "median": 1790106752.0
+      },
+      {
+        "name": "part-00033-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 229,
+        "candidates": 21671,
+        "min": 1790026496,
+        "max": 1790283008,
+        "median": 1790103424.0
+      },
+      {
+        "name": "part-00034-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 227,
+        "candidates": 20457,
+        "min": 1790024960,
+        "max": 1790282880,
+        "median": 1790220800.0
+      },
+      {
+        "name": "part-00035-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 224,
+        "candidates": 23698,
+        "min": 1790027648,
+        "max": 1790283648,
+        "median": 1790109568.0
+      },
+      {
+        "name": "part-00036-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 223,
+        "candidates": 23031,
+        "min": 1790025984,
+        "max": 1790283264,
+        "median": 1790199680.0
+      },
+      {
+        "name": "part-00037-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 220,
+        "candidates": 22610,
+        "min": 1790024960,
+        "max": 1790283520,
+        "median": 1790199168.0
+      },
+      {
+        "name": "part-00038-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 223,
+        "candidates": 20674,
+        "min": 1790026240,
+        "max": 1790282880,
+        "median": 1790106112.0
+      },
+      {
+        "name": "part-00039-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 224,
+        "candidates": 21428,
+        "min": 1790024960,
+        "max": 1790280960,
+        "median": 1790108864.0
+      },
+      {
+        "name": "part-00040-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 222,
+        "candidates": 20165,
+        "min": 1790024704,
+        "max": 1790282880,
+        "median": 1790105536.0
+      },
+      {
+        "name": "part-00041-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 221,
+        "candidates": 21224,
+        "min": 1790024448,
+        "max": 1790280576,
+        "median": 1790101632.0
+      },
+      {
+        "name": "part-00042-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 21208,
+        "min": 1790025216,
+        "max": 1790283648,
+        "median": 1790199552.0
+      },
+      {
+        "name": "part-00043-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 218,
+        "candidates": 20137,
+        "min": 1790024448,
+        "max": 1790283392,
+        "median": 1790109184.0
+      },
+      {
+        "name": "part-00044-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 219,
+        "candidates": 21235,
+        "min": 1790025088,
+        "max": 1790283008,
+        "median": 1790105472.0
+      },
+      {
+        "name": "part-00045-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 221,
+        "candidates": 22015,
+        "min": 1790024576,
+        "max": 1790281472,
+        "median": 1790105472.0
+      },
+      {
+        "name": "part-00046-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 222,
+        "candidates": 21052,
+        "min": 1790026240,
+        "max": 1790282880,
+        "median": 1790211264.0
+      },
+      {
+        "name": "part-00047-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 225,
+        "candidates": 20528,
+        "min": 1790025088,
+        "max": 1790281088,
+        "median": 1790102784.0
+      },
+      {
+        "name": "part-00048-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 222,
+        "candidates": 22808,
+        "min": 1790026240,
+        "max": 1790282880,
+        "median": 1790109248.0
+      },
+      {
+        "name": "part-00049-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 227,
+        "candidates": 22905,
+        "min": 1790025472,
+        "max": 1790281088,
+        "median": 1790204416.0
+      },
+      {
+        "name": "part-00050-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 227,
+        "candidates": 20406,
+        "min": 1790029696,
+        "max": 1790281984,
+        "median": 1790108160.0
+      },
+      {
+        "name": "part-00051-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 230,
+        "candidates": 22928,
+        "min": 1790025088,
+        "max": 1790283264,
+        "median": 1790104960.0
+      },
+      {
+        "name": "part-00052-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 230,
+        "candidates": 22130,
+        "min": 1790024576,
+        "max": 1790282240,
+        "median": 1790096384.0
+      },
+      {
+        "name": "part-00053-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 232,
+        "candidates": 22820,
+        "min": 1790025472,
+        "max": 1790283264,
+        "median": 1790106624.0
+      },
+      {
+        "name": "part-00054-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 230,
+        "candidates": 20855,
+        "min": 1790028416,
+        "max": 1790283136,
+        "median": 1790100672.0
+      },
+      {
+        "name": "part-00055-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 228,
+        "candidates": 21549,
+        "min": 1790024704,
+        "max": 1790282880,
+        "median": 1790104768.0
+      },
+      {
+        "name": "part-00056-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 227,
+        "candidates": 21342,
+        "min": 1790025088,
+        "max": 1790283392,
+        "median": 1790199168.0
+      },
+      {
+        "name": "part-00057-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 225,
+        "candidates": 19663,
+        "min": 1790025728,
+        "max": 1790283520,
+        "median": 1790104704.0
+      },
+      {
+        "name": "part-00058-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 221,
+        "candidates": 22346,
+        "min": 1790024576,
+        "max": 1790282112,
+        "median": 1790198272.0
+      },
+      {
+        "name": "part-00059-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 220,
+        "candidates": 21608,
+        "min": 1790028672,
+        "max": 1790283392,
+        "median": 1790107072.0
+      },
+      {
+        "name": "part-00060-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 221,
+        "candidates": 20092,
+        "min": 1790025088,
+        "max": 1790282752,
+        "median": 1790107008.0
+      },
+      {
+        "name": "part-00061-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 225,
+        "candidates": 22354,
+        "min": 1790024832,
+        "max": 1790283008,
+        "median": 1790110848.0
+      },
+      {
+        "name": "part-00062-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 226,
+        "candidates": 23280,
+        "min": 1790025344,
+        "max": 1790282368,
+        "median": 1790100736.0
+      },
+      {
+        "name": "part-00063-b97f3a7d-a812-46c8-b086-324d0cb671b2-c000.zstd.parquet",
+        "feeds": 224,
+        "candidates": 23555,
+        "min": 1790025216,
+        "max": 1790282752,
+        "median": 1790105536.0
+      }
+    ],
+    "feeds": 14423,
+    "candidates": 1389971,
+    "start": 1790024448,
+    "end": 1790283648,
+    "days": [
+      {
+        "day": 20717,
+        "feeds": 354,
+        "candidates": 36821,
+        "min": 1790024448,
+        "max": 1790035072
+      },
+      {
+        "day": 20718,
+        "feeds": 7189,
+        "candidates": 690940,
+        "min": 1790035200,
+        "max": 1790110848
+      },
+      {
+        "day": 20719,
+        "feeds": 392,
+        "candidates": 42399,
+        "min": 1790197248,
+        "max": 1790207872
+      },
+      {
+        "day": 20720,
+        "feeds": 6488,
+        "candidates": 619811,
+        "min": 1790208000,
+        "max": 1790283648
+      }
+    ],
+    "start_utc": "2026-09-21T21:00:48+00:00",
+    "end_utc": "2026-09-24T21:00:48+00:00"
+  },
+  "test": {
+    "shards": [
+      {
+        "name": "part-00000-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 426,
+        "candidates": 40601,
+        "min": 1790370688,
+        "max": 1790715520,
+        "median": 1790572160.0
+      },
+      {
+        "name": "part-00001-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 428,
+        "candidates": 39623,
+        "min": 1790370944,
+        "max": 1790715392,
+        "median": 1790572160.0
+      },
+      {
+        "name": "part-00002-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 425,
+        "candidates": 41312,
+        "min": 1790370304,
+        "max": 1790715264,
+        "median": 1790534528.0
+      },
+      {
+        "name": "part-00003-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 434,
+        "candidates": 42659,
+        "min": 1790370432,
+        "max": 1790714112,
+        "median": 1790568960.0
+      },
+      {
+        "name": "part-00004-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 436,
+        "candidates": 45994,
+        "min": 1790370304,
+        "max": 1790715392,
+        "median": 1790580992.0
+      },
+      {
+        "name": "part-00005-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 433,
+        "candidates": 45721,
+        "min": 1790372096,
+        "max": 1790713984,
+        "median": 1790569984.0
+      },
+      {
+        "name": "part-00006-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 440,
+        "candidates": 43327,
+        "min": 1790370176,
+        "max": 1790715136,
+        "median": 1790542016.0
+      },
+      {
+        "name": "part-00007-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 442,
+        "candidates": 42789,
+        "min": 1790373888,
+        "max": 1790715520,
+        "median": 1790579200.0
+      },
+      {
+        "name": "part-00008-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 443,
+        "candidates": 43445,
+        "min": 1790372480,
+        "max": 1790714240,
+        "median": 1790575872.0
+      },
+      {
+        "name": "part-00009-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 438,
+        "candidates": 43558,
+        "min": 1790373760,
+        "max": 1790715136,
+        "median": 1790570560.0
+      },
+      {
+        "name": "part-00010-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 440,
+        "candidates": 47514,
+        "min": 1790373120,
+        "max": 1790715520,
+        "median": 1790571456.0
+      },
+      {
+        "name": "part-00011-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 443,
+        "candidates": 45894,
+        "min": 1790370048,
+        "max": 1790715520,
+        "median": 1790566784.0
+      },
+      {
+        "name": "part-00012-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 440,
+        "candidates": 46672,
+        "min": 1790372608,
+        "max": 1790715264,
+        "median": 1790566016.0
+      },
+      {
+        "name": "part-00013-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 443,
+        "candidates": 45388,
+        "min": 1790370560,
+        "max": 1790715392,
+        "median": 1790544640.0
+      },
+      {
+        "name": "part-00014-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 449,
+        "candidates": 45942,
+        "min": 1790374400,
+        "max": 1790714496,
+        "median": 1790568960.0
+      },
+      {
+        "name": "part-00015-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 453,
+        "candidates": 48614,
+        "min": 1790378496,
+        "max": 1790715520,
+        "median": 1790566528.0
+      },
+      {
+        "name": "part-00016-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 456,
+        "candidates": 44267,
+        "min": 1790370560,
+        "max": 1790715264,
+        "median": 1790563776.0
+      },
+      {
+        "name": "part-00017-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 453,
+        "candidates": 44168,
+        "min": 1790372224,
+        "max": 1790715392,
+        "median": 1790556416.0
+      },
+      {
+        "name": "part-00018-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 456,
+        "candidates": 45368,
+        "min": 1790370304,
+        "max": 1790714368,
+        "median": 1790565824.0
+      },
+      {
+        "name": "part-00019-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 457,
+        "candidates": 45169,
+        "min": 1790370304,
+        "max": 1790715520,
+        "median": 1790570496.0
+      },
+      {
+        "name": "part-00020-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 457,
+        "candidates": 46581,
+        "min": 1790372992,
+        "max": 1790714624,
+        "median": 1790541312.0
+      },
+      {
+        "name": "part-00021-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 460,
+        "candidates": 46837,
+        "min": 1790370176,
+        "max": 1790715520,
+        "median": 1790565504.0
+      },
+      {
+        "name": "part-00022-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 459,
+        "candidates": 46479,
+        "min": 1790370560,
+        "max": 1790713472,
+        "median": 1790566784.0
+      },
+      {
+        "name": "part-00023-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 460,
+        "candidates": 45166,
+        "min": 1790370688,
+        "max": 1790714624,
+        "median": 1790561344.0
+      },
+      {
+        "name": "part-00024-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 462,
+        "candidates": 47005,
+        "min": 1790370432,
+        "max": 1790715520,
+        "median": 1790569472.0
+      },
+      {
+        "name": "part-00025-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 464,
+        "candidates": 46360,
+        "min": 1790375680,
+        "max": 1790715520,
+        "median": 1790541632.0
+      },
+      {
+        "name": "part-00026-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 467,
+        "candidates": 46525,
+        "min": 1790371584,
+        "max": 1790715520,
+        "median": 1790571392.0
+      },
+      {
+        "name": "part-00027-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 469,
+        "candidates": 49383,
+        "min": 1790370048,
+        "max": 1790715136,
+        "median": 1790547200.0
+      },
+      {
+        "name": "part-00028-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 463,
+        "candidates": 50173,
+        "min": 1790370816,
+        "max": 1790715008,
+        "median": 1790548736.0
+      },
+      {
+        "name": "part-00029-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 464,
+        "candidates": 46621,
+        "min": 1790370688,
+        "max": 1790715008,
+        "median": 1790568448.0
+      },
+      {
+        "name": "part-00030-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 465,
+        "candidates": 47919,
+        "min": 1790372352,
+        "max": 1790715136,
+        "median": 1790568064.0
+      },
+      {
+        "name": "part-00031-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 458,
+        "candidates": 47204,
+        "min": 1790372992,
+        "max": 1790714240,
+        "median": 1790542272.0
+      },
+      {
+        "name": "part-00032-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 461,
+        "candidates": 44722,
+        "min": 1790370304,
+        "max": 1790715520,
+        "median": 1790556544.0
+      },
+      {
+        "name": "part-00033-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 457,
+        "candidates": 46508,
+        "min": 1790370944,
+        "max": 1790714624,
+        "median": 1790566912.0
+      },
+      {
+        "name": "part-00034-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 455,
+        "candidates": 48742,
+        "min": 1790370560,
+        "max": 1790715520,
+        "median": 1790568960.0
+      },
+      {
+        "name": "part-00035-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 47775,
+        "min": 1790372480,
+        "max": 1790714496,
+        "median": 1790565504.0
+      },
+      {
+        "name": "part-00036-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 47644,
+        "min": 1790377600,
+        "max": 1790715520,
+        "median": 1790567744.0
+      },
+      {
+        "name": "part-00037-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 45623,
+        "min": 1790371072,
+        "max": 1790713728,
+        "median": 1790563328.0
+      },
+      {
+        "name": "part-00038-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 43680,
+        "min": 1790370176,
+        "max": 1790715136,
+        "median": 1790566784.0
+      },
+      {
+        "name": "part-00039-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 453,
+        "candidates": 46583,
+        "min": 1790372480,
+        "max": 1790714368,
+        "median": 1790564224.0
+      },
+      {
+        "name": "part-00040-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 48432,
+        "min": 1790370304,
+        "max": 1790713856,
+        "median": 1790543360.0
+      },
+      {
+        "name": "part-00041-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 455,
+        "candidates": 46706,
+        "min": 1790371968,
+        "max": 1790713856,
+        "median": 1790579072.0
+      },
+      {
+        "name": "part-00042-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 448,
+        "candidates": 47006,
+        "min": 1790370304,
+        "max": 1790715136,
+        "median": 1790572608.0
+      },
+      {
+        "name": "part-00043-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 451,
+        "candidates": 43724,
+        "min": 1790370560,
+        "max": 1790714880,
+        "median": 1790568320.0
+      },
+      {
+        "name": "part-00044-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 451,
+        "candidates": 45620,
+        "min": 1790370432,
+        "max": 1790715264,
+        "median": 1790543232.0
+      },
+      {
+        "name": "part-00045-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 452,
+        "candidates": 44131,
+        "min": 1790370816,
+        "max": 1790714496,
+        "median": 1790571648.0
+      },
+      {
+        "name": "part-00046-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 442,
+        "candidates": 44591,
+        "min": 1790370176,
+        "max": 1790715392,
+        "median": 1790564800.0
+      },
+      {
+        "name": "part-00047-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 447,
+        "candidates": 45160,
+        "min": 1790370688,
+        "max": 1790711936,
+        "median": 1790574208.0
+      },
+      {
+        "name": "part-00048-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 444,
+        "candidates": 47592,
+        "min": 1790370176,
+        "max": 1790714368,
+        "median": 1790566784.0
+      },
+      {
+        "name": "part-00049-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 444,
+        "candidates": 42416,
+        "min": 1790370688,
+        "max": 1790715264,
+        "median": 1790545664.0
+      },
+      {
+        "name": "part-00050-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 442,
+        "candidates": 44289,
+        "min": 1790370048,
+        "max": 1790715264,
+        "median": 1790542656.0
+      },
+      {
+        "name": "part-00051-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 440,
+        "candidates": 46410,
+        "min": 1790371328,
+        "max": 1790715392,
+        "median": 1790574912.0
+      },
+      {
+        "name": "part-00052-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 439,
+        "candidates": 45252,
+        "min": 1790370304,
+        "max": 1790712704,
+        "median": 1790577024.0
+      },
+      {
+        "name": "part-00053-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 437,
+        "candidates": 42821,
+        "min": 1790372096,
+        "max": 1790715264,
+        "median": 1790568704.0
+      },
+      {
+        "name": "part-00054-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 434,
+        "candidates": 43584,
+        "min": 1790370048,
+        "max": 1790714880,
+        "median": 1790530752.0
+      },
+      {
+        "name": "part-00055-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 437,
+        "candidates": 46563,
+        "min": 1790372096,
+        "max": 1790715264,
+        "median": 1790559744.0
+      },
+      {
+        "name": "part-00056-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 440,
+        "candidates": 46091,
+        "min": 1790373120,
+        "max": 1790714496,
+        "median": 1790573504.0
+      },
+      {
+        "name": "part-00057-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 437,
+        "candidates": 45162,
+        "min": 1790374016,
+        "max": 1790715520,
+        "median": 1790568448.0
+      },
+      {
+        "name": "part-00058-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 433,
+        "candidates": 42769,
+        "min": 1790370048,
+        "max": 1790715520,
+        "median": 1790567680.0
+      },
+      {
+        "name": "part-00059-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 430,
+        "candidates": 46076,
+        "min": 1790370304,
+        "max": 1790715520,
+        "median": 1790563904.0
+      },
+      {
+        "name": "part-00060-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 431,
+        "candidates": 43261,
+        "min": 1790371968,
+        "max": 1790715392,
+        "median": 1790572544.0
+      },
+      {
+        "name": "part-00061-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 433,
+        "candidates": 45477,
+        "min": 1790372480,
+        "max": 1790715392,
+        "median": 1790561408.0
+      },
+      {
+        "name": "part-00062-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 430,
+        "candidates": 40935,
+        "min": 1790370560,
+        "max": 1790713856,
+        "median": 1790555392.0
+      },
+      {
+        "name": "part-00063-91a0162e-5e20-42a2-994f-eaeb4e2fda4b-c000.zstd.parquet",
+        "feeds": 429,
+        "candidates": 45183,
+        "min": 1790370944,
+        "max": 1790713984,
+        "median": 1790566656.0
+      }
+    ],
+    "feeds": 28595,
+    "candidates": 2904806,
+    "start": 1790370048,
+    "end": 1790715520,
+    "days": [
+      {
+        "day": 20721,
+        "feeds": 363,
+        "candidates": 40532,
+        "min": 1790370048,
+        "max": 1790380672
+      },
+      {
+        "day": 20722,
+        "feeds": 6124,
+        "candidates": 631686,
+        "min": 1790380800,
+        "max": 1790467072
+      },
+      {
+        "day": 20723,
+        "feeds": 7341,
+        "candidates": 762973,
+        "min": 1790467200,
+        "max": 1790553344
+      },
+      {
+        "day": 20724,
+        "feeds": 7531,
+        "candidates": 748397,
+        "min": 1790553600,
+        "max": 1790639744
+      },
+      {
+        "day": 20725,
+        "feeds": 7236,
+        "candidates": 721218,
+        "min": 1790640000,
+        "max": 1790715520
+      }
+    ],
+    "start_utc": "2026-09-25T21:00:48+00:00",
+    "end_utc": "2026-09-29T20:58:40+00:00",
+    "split_30": [
+      1790497920,
+      2611626
+    ]
+  }
+}

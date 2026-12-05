@@ -1,0 +1,1121 @@
+diff --git a/avito_ranker/ensemble/zscore.py b/avito_ranker/ensemble/zscore.py
+index a2a6e9d..7772353 100644
+--- a/avito_ranker/ensemble/zscore.py
++++ b/avito_ranker/ensemble/zscore.py
+@@ -19,32 +19,53 @@ from avito_ranker.ensemble.feeds import FeedIndex
+ 
+ 
+ @nb.njit(parallel=True, cache=True)
+-def feed_rank_z(offsets, sizes, x):
++def feed_rank_z(offsets, sizes, x, midrank_zscore=False):
+     """Return ``[rank, z]`` for every row, a float32 array of shape ``[len(x), 2]``.
+ 
+-    Column 0 is the ordinal rank inside the feed scaled to [0, 1] (0.5 in a
+-    feed of one candidate). Column 1 is the z-score with ``std + 1e-9`` in the
+-    denominator, so a constant feed gives zeros. Mean and standard deviation
+-    are taken in the dtype of ``x``; the stored pools and submissions were made
+-    with float32 input. Feeds are independent and are processed in parallel,
+-    and the result does not depend on the number of threads.
++    Column 0 is the rank inside the feed scaled to [0, 1] (0.5 in a feed of
++    one candidate). With ``midrank_zscore=False`` (default), ordinal ranks
++    match stored competition builds bit for bit. With ``midrank_zscore=True``,
++    tied values share their exact ``O(m log m)`` average midrank. Column 1 is
++    the z-score with ``std + 1e-9`` in the denominator, so a constant feed gives
++    zeros.
+     """
+     out = np.empty((len(x), 2), np.float32)
+     for f in nb.prange(len(sizes)):
+         o, m = offsets[f], sizes[f]
+         v = x[o:o + m]
+-        r = np.argsort(np.argsort(v))
+         mu = v.mean()
+         sd = v.std() + 1e-9
+-        for k in range(m):
+-            out[o + k, 0] = r[k] / (m - 1) if m > 1 else 0.5
+-            out[o + k, 1] = (v[k] - mu) / sd
++        if midrank_zscore:
++            if m <= 1:
++                for k in range(m):
++                    out[o + k, 0] = 0.5
++                    out[o + k, 1] = (v[k] - mu) / sd
++            else:
++                order = np.argsort(v)
++                denom = np.float32(m - 1)
++                i = 0
++                while i < m:
++                    val = v[order[i]]
++                    j = i + 1
++                    while j < m and v[order[j]] == val:
++                        j += 1
++                    scaled = np.float32(0.5 * (i + j - 1)) / denom
++                    for t in range(i, j):
++                        idx = order[t]
++                        out[o + idx, 0] = scaled
++                        out[o + idx, 1] = (v[idx] - mu) / sd
++                    i = j
++        else:
++            r = np.argsort(np.argsort(v))
++            for k in range(m):
++                out[o + k, 0] = r[k] / (m - 1) if m > 1 else 0.5
++                out[o + k, 1] = (v[k] - mu) / sd
+     return out
+ 
+ 
+-def feed_zscore(feeds: FeedIndex, x: np.ndarray) -> np.ndarray:
++def feed_zscore(feeds: FeedIndex, x: np.ndarray, midrank_zscore: bool = False) -> np.ndarray:
+     """Standardise ``x`` inside each feed and return float32 z-scores.
+ 
+     ``x`` is cast to float32 first, as the stored builders did.
+     """
+-    return feed_rank_z(feeds.offsets, feeds.sizes, np.asarray(x, np.float32))[:, 1]
++    return feed_rank_z(feeds.offsets, feeds.sizes, np.asarray(x, np.float32), midrank_zscore)[:, 1]
+diff --git a/avito_ranker/features/finetune_extras.py b/avito_ranker/features/finetune_extras.py
+index f6609a6..1e2d20a 100644
+--- a/avito_ranker/features/finetune_extras.py
++++ b/avito_ranker/features/finetune_extras.py
+@@ -136,14 +136,14 @@ def history_matches(split: str) -> dict[str, np.ndarray]:
+     return {name: out[:, i] for i, name in enumerate(HISTORY_MATCH_NAMES)}
+ 
+ 
+-def count_columns(split: str, tables: item_counts.CountTables) -> dict[str, np.ndarray]:
++def count_columns(split: str, tables: item_counts.CountTables, midrank_zscore: bool = False) -> dict[str, np.ndarray]:
+     """The 14 occurrence-count extras of a split."""
+     counts = item_counts.leave_user_out_counts(split, tables, range(item_counts.N_EVENT_TYPES + 1))
+     feeds = read_feeds(split)
+     cand_off = feeds["cand_off"].to_numpy()
+     n_cand = feeds["M"].to_numpy().astype(np.int64)
+     total = counts["it_hist_all_luo"]
+-    rank_z = feed_rank_z(cand_off, n_cand, total)
++    rank_z = feed_rank_z(cand_off, n_cand, total, midrank_zscore)
+     z = rank_z[:, 1]
+     out = {
+         "it_hist_all_luo": total,
+@@ -189,7 +189,8 @@ def encoder_columns(split: str) -> dict[str, np.ndarray]:
+     }
+ 
+ 
+-def build_finetune_extras(splits: tuple[str, ...] = ("val", "test")) -> dict[str, dict[str, np.ndarray]]:
++def build_finetune_extras(splits: tuple[str, ...] = ("val", "test"),
++                          midrank_zscore: bool = False) -> dict[str, dict[str, np.ndarray]]:
+     """All 42 extras for val and/or test, keyed by split then by file name (see ``FINETUNE_EXTRAS``)."""
+     tables = item_counts.load_count_tables()
+     covis = covisitation.build_eval(splits)
+@@ -197,7 +198,7 @@ def build_finetune_extras(splits: tuple[str, ...] = ("val", "test")) -> dict[str
+     for split in splits:
+         base = feed_context.base_similarity(split)
+         columns = {"centrality": base["centrality"]}
+-        columns.update(count_columns(split, tables))
++        columns.update(count_columns(split, tables, midrank_zscore=midrank_zscore))
+         columns.update(covisitation_columns(split, covis[split]))
+         columns.update(history_matches(split))
+         columns.update(feed_context.build_neighbours(split, base))
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index b712001..2235a4c 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -5,14 +5,28 @@ import tomllib
+ from dataclasses import dataclass, replace
+ from pathlib import Path
+ 
+-from avito_ranker.data.flatten import MAX_HISTORY, N_CATEGORIES, N_EVENT_SOURCES, N_EVENT_TYPES
++from avito_ranker.data.flatten import (
++    MAX_HISTORY,
++    N_CATEGORIES,
++    N_EVENT_SOURCES,
++    N_EVENT_TYPES,
++)
+ from avito_ranker.model.inputs import InputView
+ from avito_ranker.paths import recipe_dir
+ 
++WITHIN_CAT_NUMERIC_INDICES = (1, 3, 4)
++WITHIN_CAT_POP_FILES = ("seq_cv_pop", "it_hist_all_luo", "xp_imp_c50")
++
++
++def n_within_cat_columns(view: InputView) -> int:
++    """Count within-category z-score columns added from in-batch numeric & pop view inputs."""
++    n_pop = sum(1 for col in view.columns if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence")
++    return len(WITHIN_CAT_NUMERIC_INDICES) + n_pop
++
+ # Sizes fixed by the data (defined in avito_ranker.data.flatten).
+ EMBEDDING_DIM = 128    # content embeddings of items and of the user
+ __all__ = ["EMBEDDING_DIM", "MAX_HISTORY", "N_CATEGORIES", "N_COMPUTED_COLUMNS", "N_EVENT_SOURCES", "N_EVENT_TYPES",
+-           "RankerConfig", "load_recipe"]
++           "RankerConfig", "WITHIN_CAT_NUMERIC_INDICES", "WITHIN_CAT_POP_FILES", "load_recipe", "n_within_cat_columns"]
+ 
+ # Columns of the dense block that the model computes from the raw feed
+ # (avito_ranker.model.dense lists them).
+@@ -42,11 +56,15 @@ class RankerConfig:
+     use_peerslate: bool = False
+     use_peerslate_edge_bias: bool = False
+     use_lag_cond: bool = False
++    fp32_score_arith: bool = False
++    dedup_hist_dense: bool = False
++    within_cat_dense: bool = False
+ 
+     @property
+     def n_dense(self) -> int:
+-        """Width of the dense block: 104 for the full view, 93 for the popularity-light view."""
+-        return N_COMPUTED_COLUMNS + self.view.n_dense_columns
++        """Width of the dense block: 104 for the default full view, 93 for popularity-light."""
++        extra = n_within_cat_columns(self.view) if self.within_cat_dense else 0
++        return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra
+ 
+     def with_finetune_extras(self, n_extras: int) -> RankerConfig:
+         """The same model with the fine-tune branch for ``n_extras`` inputs."""
+@@ -81,6 +99,12 @@ class RankerConfig:
+             model["use_peerslate_edge_bias"] = True
+         if self.use_lag_cond:
+             model["use_lag_cond"] = True
++        if self.fp32_score_arith:
++            model["fp32_score_arith"] = True
++        if self.dedup_hist_dense:
++            model["dedup_hist_dense"] = True
++        if self.within_cat_dense:
++            model["within_cat_dense"] = True
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index b8fcf8c..8401ec1 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -36,7 +36,12 @@ import torch
+ from torch import Tensor, nn
+ 
+ from avito_ranker.model.batch import Batch
+-from avito_ranker.model.config import N_COMPUTED_COLUMNS, N_EVENT_TYPES
++from avito_ranker.model.config import (
++    N_COMPUTED_COLUMNS,
++    N_EVENT_TYPES,
++    WITHIN_CAT_NUMERIC_INDICES,
++    WITHIN_CAT_POP_FILES,
++)
+ from avito_ranker.model.inputs import InputView
+ 
+ LAG_FEATURE_DIM = 3
+@@ -123,7 +128,21 @@ def _percentile_rank(x: Tensor, mask: Tensor, count: Tensor) -> Tensor:
+     return (below + 0.5 * equal) / (count - 1).clamp_min(1)
+ 
+ 
+-def _history_similarity(batch: Batch) -> tuple[list[Tensor], dict[str, Tensor]]:
++def _dedup_history_has_embedding(batch: Batch) -> Tensor:
++    """Keep only the newest history event with an embedding for each ``history_item_id``."""
++    has_emb = batch.history_has_embedding & batch.history_mask
++    if batch.history_item_id is None:
++        raise ValueError("dedup_hist_dense=True requires batch.history_item_id")
++    k_hist = has_emb.shape[1]
++    if k_hist <= 1:
++        return has_emb
++    item_id = batch.history_item_id
++    same_item = (item_id[:, :, None] == item_id[:, None, :]) & has_emb[:, :, None] & has_emb[:, None, :]
++    newer = torch.ones(k_hist, k_hist, dtype=torch.bool, device=has_emb.device).tril(-1)
++    return has_emb & ~(same_item & newer).any(-1)
++
++
++def _history_similarity(batch: Batch, dedup_hist: bool = False) -> tuple[list[Tensor], dict[str, Tensor]]:
+     """Columns that compare the candidate's embedding with the embeddings of the history items.
+ 
+     Returns the 16 columns and the three that later get within-feed versions.
+@@ -139,11 +158,15 @@ def _history_similarity(batch: Batch) -> tuple[list[Tensor], dict[str, Tensor]]:
+     best_newest_8 = masked[:, :, :8].max(-1).values
+     best_newest_32 = masked[:, :, :32].max(-1).values
+     mean = (cosine * has_embedding[:, None, :]).sum(-1) / n_valid.clamp_min(1)
++
++    sim_has_emb = _dedup_history_has_embedding(batch) if dedup_hist else has_embedding
++    sim_masked = torch.where(sim_has_emb[:, None, :], cosine, absent)
++    n_sim = sim_has_emb.float().sum(-1, keepdim=True)
+     # Soft maximum with temperature 1/5, corrected for the number of events.
+     soft_max = torch.logsumexp(
+-        torch.where(has_embedding[:, None, :], 5 * cosine, torch.tensor(-1e4, device=cosine.device)), -1) / 5
+-    soft_max = torch.where(n_valid > 0, soft_max - torch.log(n_valid.clamp_min(1)) / 5, absent)
+-    top3 = masked.topk(min(3, n_events), dim=-1).values.mean(-1)
++        torch.where(sim_has_emb[:, None, :], 5 * cosine, torch.tensor(-1e4, device=cosine.device)), -1) / 5
++    soft_max = torch.where(n_sim > 0, soft_max - torch.log(n_sim.clamp_min(1)) / 5, absent)
++    top3 = sim_masked.topk(min(3, n_events), dim=-1).values.mean(-1)
+ 
+     columns = [best, best_newest_8, best_newest_32, mean, soft_max, top3]
+     event_type = batch.history_event_type
+@@ -186,9 +209,38 @@ def _view_columns(inputs: Tensor, view: InputView, mask: Tensor, weight: Tensor,
+     return columns
+ 
+ 
++def _within_cat_zscore(x: Tensor, same_cat: Tensor, cat_count: Tensor, valid_multi: Tensor) -> Tensor:
++    """Within-category z-score of ``x`` [B, M] inside each feed; 0 for singletons or padding."""
++    denom = cat_count.clamp_min(1.0)
++    mean = (same_cat * x[:, None, :]).sum(-1) / denom
++    var = (same_cat * (x[:, None, :] - mean[:, :, None]) ** 2).sum(-1) / denom
++    z = (x - mean) / (var.sqrt() + 1e-4)
++    return torch.where(valid_multi, z, torch.zeros_like(z))
++
++
++def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
++    """Within-category z-scores from existing in-batch tensors (zero extra parquet I/O).
++
++    Uses numeric features ``f2, f4, f5`` and whichever popularity inputs exist
++    in ``view`` (raw competition parquets/batches contain no ``price`` column).
++    """
++    mask = batch.candidate_mask
++    cat = batch.candidate_category
++    same_cat = ((cat[:, :, None] == cat[:, None, :]) & mask[:, :, None] & mask[:, None, :]).float()
++    cat_count = same_cat.sum(-1)
++    valid_multi = mask & (cat_count > 1.0)
++    cols = [_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi)
++            for idx in WITHIN_CAT_NUMERIC_INDICES]
++    for col_idx, col in enumerate(view.columns):
++        if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence":
++            cols.append(_within_cat_zscore(batch.inputs[..., col_idx], same_cat, cat_count, valid_multi))
++    return cols
++
++
+ @torch.no_grad()
+-def dense_features(batch: Batch, view: InputView) -> Tensor:
+-    """Return the dense block of a batch, float32 ``[B, M, 63 + view.n_dense_columns]``.
++def dense_features(batch: Batch, view: InputView, *,
++                   dedup_hist: bool = False, within_cat: bool = False) -> Tensor:
++    """Return the dense block of a batch, float32 ``[B, M, n_dense]``.
+ 
+     The values are raw: the ranker standardises them with statistics stored in
+     its checkpoint. Non-finite values become 0.
+@@ -211,7 +263,7 @@ def dense_features(batch: Batch, view: InputView) -> Tensor:
+     dot_user = torch.einsum("bmd,bd->bm", batch.candidate_embedding, batch.user_embedding) / 1e4
+     columns += [cos_user, dot_user]
+ 
+-    similarity_columns, similarity = _history_similarity(batch)
++    similarity_columns, similarity = _history_similarity(batch, dedup_hist=dedup_hist)
+     columns += similarity_columns
+ 
+     category_columns, log_category_count = _category_affinity(batch)
+@@ -234,13 +286,17 @@ def dense_features(batch: Batch, view: InputView) -> Tensor:
+ 
+     block = torch.stack(columns, -1)
+     assert block.shape[-1] == N_COMPUTED_COLUMNS
+-    block = torch.cat([block, _view_columns(batch.inputs, view, mask, weight, count)], -1)
++    parts = [block, _view_columns(batch.inputs, view, mask, weight, count)]
++    if within_cat:
++        parts.append(torch.stack(_within_cat_columns(batch, view), -1))
++    block = torch.cat(parts, -1)
+     return torch.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
+ 
+ 
+ @torch.no_grad()
+ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView, n_batches: int = 40,
+-                     seed: int = 0) -> tuple[Tensor, Tensor]:
++                     seed: int = 0, *, dedup_hist: bool = False,
++                     within_cat: bool = False) -> tuple[Tensor, Tensor]:
+     """Mean and standard deviation of every dense column over the real candidates of a sample of batches.
+ 
+     A new model is given these numbers once, before training, and keeps them in
+@@ -252,7 +308,7 @@ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView,
+     total = total_squares = n_rows = 0
+     for feeds in plan:
+         batch = split.gather(feeds)
+-        rows = dense_features(batch, view)[batch.candidate_mask].double()
++        rows = dense_features(batch, view, dedup_hist=dedup_hist, within_cat=within_cat)[batch.candidate_mask].double()
+         total = total + rows.sum(0)
+         total_squares = total_squares + (rows ** 2).sum(0)
+         n_rows += rows.shape[0]
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index 85f1464..68d66ee 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -164,7 +164,12 @@ class Ranker(nn.Module):
+ 
+     def dense_features(self, batch: Batch) -> Tensor:
+         """The raw dense block of a batch for this model's view."""
+-        return dense_features(batch, self.config.view)
++        return dense_features(
++            batch,
++            self.config.view,
++            dedup_hist=self.config.dedup_hist_dense,
++            within_cat=self.config.within_cat_dense,
++        )
+ 
+     def _domain_vector(self, batch: Batch) -> Tensor:
+         """Each feed's mix of the domain rows ``[B, 1, d]``; without a mix, the inference domain."""
+@@ -228,7 +233,14 @@ class Ranker(nn.Module):
+ 
+         context, context_mask = self._context(batch)
+ 
+-        cosine = torch.einsum("bmd,bkd->bmk", candidate, batch.history_unit) * batch.history_has_embedding[:, None, :]
++        if self.config.fp32_score_arith:
++            with full_precision(candidate):
++                cosine = (
++                    torch.einsum("bmd,bkd->bmk", candidate.float(), batch.history_unit.float())
++                    * batch.history_has_embedding[:, None, :]
++                )
++        else:
++            cosine = torch.einsum("bmd,bkd->bmk", candidate, batch.history_unit) * batch.history_has_embedding[:, None, :]
+         token = token + self.retrieval(candidate, batch.history_unit, batch.history_has_embedding,
+                                        batch.history_event_type, batch.history_event_source, cosine,
+                                        batch.candidate_no_embedding)
+@@ -265,7 +277,14 @@ class Ranker(nn.Module):
+             )
+ 
+         # Attention prior of the cross blocks: cosine to the user (key 0) and to each history item.
+-        prior = torch.cat([torch.einsum("bmd,bd->bm", candidate, user)[..., None], cosine], -1)
++        if self.config.fp32_score_arith:
++            with full_precision(candidate):
++                prior = torch.cat(
++                    [torch.einsum("bmd,bd->bm", candidate.float(), user.float())[..., None], cosine.float()],
++                    -1,
++                )
++        else:
++            prior = torch.cat([torch.einsum("bmd,bd->bm", candidate, user)[..., None], cosine], -1)
+         for block_idx, (cross, among_candidates) in enumerate(zip(self.cross_blocks, self.set_blocks)):
+             token = cross(token, context_mask, context, prior)
+             if block_idx == 0 and self.peer_retrieval is not None:
+@@ -291,6 +310,13 @@ class Ranker(nn.Module):
+         # validation NDCG.
+         with full_precision(token):
+             score = self.head(token.float()).squeeze(-1) + self.wide(dense.float()).squeeze(-1)
++            pos_score = (
++                self.position_head(token.float()).squeeze(-1)
++                if with_position_scores and self.config.fp32_score_arith
++                else None
++            )
+         if with_position_scores:
+-            return score.float(), self.position_head(token).squeeze(-1).float()
++            if pos_score is None:
++                pos_score = self.position_head(token).squeeze(-1).float()
++            return score.float(), pos_score.float()
+         return score.float()
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index 4413486..b6018e6 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -30,7 +30,12 @@ from avito_ranker.features.names import FEED_CONTEXT_INPUTS
+ from avito_ranker.model.batch import Batch
+ from avito_ranker.model.inputs import InputColumn, InputView
+ from avito_ranker.model.ranker import Ranker
+-from avito_ranker.training.loss import PADDING_LOGIT, production_order_loss
++from avito_ranker.training.loss import (
++    LOSS_TYPES,
++    PADDING_LOGIT,
++    _per_feed_ovn_loss,
++    production_order_loss,
++)
+ 
+ DEFAULT_FM_KEEP_MIN = 0.35
+ DEFAULT_FM_KEEP_MAX = 0.85
+@@ -568,6 +573,7 @@ def clean_fm_loss(
+     unlabeled_kl_weight: float = 1.0,
+     temperature: float = 1.0,
+     allow_no_click_kl: Tensor | None = None,
++    loss_type: str = "listwise",
+ ) -> Tensor:
+     """Clean Function Matching loss on a sub-sampled slate.
+ 
+@@ -575,6 +581,8 @@ def clean_fm_loss(
+     * Feeds with ``sum(y_sub) == 0``: pure ``KL(softmax(t_sub) || softmax(s_sub))``,
+       without dividing by zero or producing NaN/Inf.
+     """
++    if loss_type not in LOSS_TYPES:
++        raise ValueError(f"unsupported loss_type {loss_type!r}, expected one of {LOSS_TYPES}")
+     student_masked = student_scores.float().masked_fill(~mask, PADDING_LOGIT)
+     teacher_masked = (teacher_scores.float() / temperature).masked_fill(~mask, PADDING_LOGIT)
+ 
+@@ -587,8 +595,11 @@ def clean_fm_loss(
+     clicks_masked = torch.where(mask, clicks.float(), torch.zeros_like(log_p_s))
+     n_clicks = clicks_masked.sum(dim=1)
+     has_clicks = n_clicks > 0
+-    click_dist = clicks_masked / n_clicks.clamp_min(1.0)[:, None]
+-    per_feed_click_ce = -(click_dist * log_p_s).sum(dim=1)
++    if loss_type == "ovn":
++        per_feed_click_ce, _ = _per_feed_ovn_loss(student_scores, clicks, mask)
++    else:
++        click_dist = clicks_masked / n_clicks.clamp_min(1.0)[:, None]
++        per_feed_click_ce = -(click_dist * log_p_s).sum(dim=1)
+ 
+     loss_with_clicks = (1.0 - teacher_weight) * per_feed_click_ce + teacher_weight * per_feed_kl
+     if allow_no_click_kl is None:
+@@ -612,6 +623,7 @@ def clean_fm_step_loss(
+     position_loss_weight: float = 0.0,
+     position_temperature: float = 10.0,
+     generator: torch.Generator | None = None,
++    loss_type: str = "listwise",
+ ) -> tuple[Tensor, Batch, Tensor]:
+     """Run one full Clean Online Function Matching training loss step.
+ 
+@@ -652,6 +664,7 @@ def clean_fm_step_loss(
+         unlabeled_kl_weight=fm_config.unlabeled_kl_weight,
+         temperature=fm_config.temperature,
+         allow_no_click_kl=fm_applied,
++        loss_type=loss_type,
+     )
+     if with_pos and position_scores is not None:
+         if exploration is None:
+diff --git a/avito_ranker/training/finetune.py b/avito_ranker/training/finetune.py
+index 7885caf..354743a 100644
+--- a/avito_ranker/training/finetune.py
++++ b/avito_ranker/training/finetune.py
+@@ -80,7 +80,7 @@ from avito_ranker.metrics import ndcg
+ from avito_ranker.model import Checkpoint, Ranker, build_ranker
+ from avito_ranker.model.inputs import InputView
+ from avito_ranker.paths import recipe_dir
+-from avito_ranker.training.loss import mean_listwise_loss
++from avito_ranker.training.loss import LOSS_TYPES, mean_listwise_loss, mean_ovn_loss
+ from avito_ranker.training.predict import predict, tf32_matmul
+ 
+ SEED_STRIDE = 1000  # fold k, seed s runs under seed 1000 k + s, as the stored runs did
+@@ -103,6 +103,11 @@ class FinetuneRecipe:
+     ema_start_epoch: float
+     max_feeds: int
+     max_candidates: int
++    loss_type: str = "listwise"
++
++    def __post_init__(self) -> None:
++        if self.loss_type not in LOSS_TYPES:
++            raise ValueError(f"unsupported loss_type {self.loss_type!r}, expected one of {LOSS_TYPES}")
+ 
+ 
+ def default_recipe_file() -> Path:
+@@ -113,7 +118,11 @@ def default_recipe_file() -> Path:
+ def load_finetune_recipe(file: str | Path | None = None) -> FinetuneRecipe:
+     """Read a fine-tune recipe (by default the production one)."""
+     with Path(file or default_recipe_file()).open("rb") as handle:
+-        return FinetuneRecipe(**tomllib.load(handle))
++        table = tomllib.load(handle)
++    if "multi_positive_ovn" in table:
++        use_ovn = bool(table.pop("multi_positive_ovn"))
++        table.setdefault("loss_type", "ovn" if use_ovn else "listwise")
++    return FinetuneRecipe(**table)
+ 
+ 
+ @dataclass
+@@ -246,7 +255,11 @@ def train_fold_model(checkpoint: Checkpoint, val: SplitTensors, training_feeds:
+             dense = model.dense_features(batch)  # float32, outside mixed precision
+             with torch.autocast(val.device.type, dtype=torch.bfloat16):
+                 scores = model(batch, dense)
+-            loss = mean_listwise_loss(scores, batch.target, batch.candidate_mask)
++            loss = (
++                mean_ovn_loss(scores, batch.target, batch.candidate_mask)
++                if recipe.loss_type == "ovn"
++                else mean_listwise_loss(scores, batch.target, batch.candidate_mask)
++            )
+             optimizer.zero_grad(set_to_none=True)
+             loss.backward()
+             torch.nn.utils.clip_grad_norm_(model.parameters(), recipe.gradient_clip)
+diff --git a/avito_ranker/training/loss.py b/avito_ranker/training/loss.py
+index c918045..1e403fa 100644
+--- a/avito_ranker/training/loss.py
++++ b/avito_ranker/training/loss.py
+@@ -26,9 +26,11 @@ it stays so.
+ from __future__ import annotations
+ 
+ import torch
++import torch.nn.functional as F
+ from torch import Tensor
+ 
+ PADDING_LOGIT = -1e4
++LOSS_TYPES = ("listwise", "ovn")
+ 
+ 
+ def distillation_target(clicks: Tensor, teacher_scores: Tensor, mask: Tensor, teacher_weight: float) -> Tensor:
+@@ -75,6 +77,45 @@ def mean_listwise_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> Tensor:
+     return (per_feed * weight).sum() / weight.sum().clamp_min(1e-6)
+ 
+ 
++def _per_feed_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
++    """Per-feed Multi-Positive One-vs-Negatives (OvN) loss and active-feed mask.
++
++    Each positive competes only against negative candidates in its feed
++    (``softplus(logsumexp(N) - s_p)``), eliminating inter-positive competition
++    on multi-click feeds while matching softmax cross-entropy on 1-click feeds.
++    Feeds with ``|P| = 0`` or ``|N| = 0`` receive zero loss and zero gradient.
++    """
++    s = torch.where(mask, scores.float(), torch.zeros_like(scores, dtype=torch.float32))
++    t = torch.where(mask, targets.float().clamp_min(0.0), torch.zeros_like(targets, dtype=torch.float32))
++    pos_mask = mask & (t > 0)
++    neg_mask = mask & (t == 0)
++    has_pos = pos_mask.any(dim=1)
++    has_neg = neg_mask.any(dim=1)
++    active = has_pos & has_neg
++
++    neg_scores = torch.where(neg_mask, s, torch.full_like(s, float("-inf")))
++    lse_input = torch.where(has_neg[:, None], neg_scores, torch.zeros_like(neg_scores))
++    lse_neg = torch.logsumexp(lse_input, dim=1, keepdim=True)
++
++    per_pos_loss = F.softplus(lse_neg - s)
++    pos_weights = torch.where(pos_mask, t, torch.zeros_like(t))
++    mass = pos_weights.sum(dim=1).clamp_min(1e-12)
++    per_feed = torch.where(active, (pos_weights * per_pos_loss).sum(dim=1) / mass, torch.zeros_like(mass))
++    return per_feed, active
++
++
++def ovn_listwise_loss(scores: Tensor, target: Tensor, mask: Tensor, max_feeds: int) -> Tensor:
++    """Multi-Positive One-vs-Negatives loss normalised by ``max_feeds`` (trainer parity)."""
++    per_feed, _ = _per_feed_ovn_loss(scores, target, mask)
++    return per_feed.sum() / max_feeds
++
++
++def mean_ovn_loss(scores: Tensor, targets: Tensor, mask: Tensor) -> Tensor:
++    """Multi-Positive One-vs-Negatives loss averaged over active feeds (fine-tune parity)."""
++    per_feed, active = _per_feed_ovn_loss(scores, targets, mask)
++    return per_feed.sum() / active.float().sum().clamp_min(1e-6)
++
++
+ def production_order_loss(position_scores: Tensor, positions: Tensor, mask: Tensor, feed_weight: Tensor,
+                           temperature: float, weight: float) -> Tensor:
+     """``weight`` times the feed-weighted mean of the listwise cross-entropy toward the production order.
+diff --git a/avito_ranker/training/predict.py b/avito_ranker/training/predict.py
+index 3790378..7dfcc1d 100644
+--- a/avito_ranker/training/predict.py
++++ b/avito_ranker/training/predict.py
+@@ -57,8 +57,9 @@ def predict(model: Ranker, split: SplitTensors, feed_ids: np.ndarray | None = No
+     with tf32_matmul(tf32):
+         for feeds in split.plan_batches(feed_ids, max_candidates, max_feeds):
+             batch = split.gather(feeds)
++            dense = model.dense_features(batch)
+             with torch.autocast(split.device.type, dtype=torch.bfloat16):
+-                batch_scores = model(batch)
++                batch_scores = model(batch, dense)
+             split.scatter(scores, batch, batch_scores)
+     model.train(was_training)
+     return scores.cpu().numpy()
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index c784bd4..67f2f75 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -79,12 +79,33 @@ from avito_ranker.data.flatten import feed_offsets, read_feeds, rows_of_feeds
+ from avito_ranker.data.loader import SplitTensors, load_split, plan_batches
+ from avito_ranker.io import refuse_existing
+ from avito_ranker.metrics import ndcg
+-from avito_ranker.model import Ranker, RankerConfig, dense_statistics, load_ranker, load_recipe, save_checkpoint
++from avito_ranker.model import (
++    Ranker,
++    RankerConfig,
++    dense_statistics,
++    load_ranker,
++    load_recipe,
++    save_checkpoint,
++)
+ from avito_ranker.model.batch import Batch
+ from avito_ranker.paths import path
+-from avito_ranker.training.clean_function_matching import FMConfig, FrozenTeacher, clean_fm_step_loss
+-from avito_ranker.training.cooldown import ExplorationBatches, exploration_pool, position_weight
+-from avito_ranker.training.loss import distillation_target, listwise_loss, production_order_loss
++from avito_ranker.training.clean_function_matching import (
++    FMConfig,
++    FrozenTeacher,
++    clean_fm_step_loss,
++)
++from avito_ranker.training.cooldown import (
++    ExplorationBatches,
++    exploration_pool,
++    position_weight,
++)
++from avito_ranker.training.loss import (
++    LOSS_TYPES,
++    distillation_target,
++    listwise_loss,
++    ovn_listwise_loss,
++    production_order_loss,
++)
+ from avito_ranker.training.optim import Schedule, build_optimizers, set_learning_rate
+ from avito_ranker.training.predict import predict, save_scores, tf32_matmul
+ 
+@@ -126,6 +147,7 @@ class TrainingRecipe:
+     fm_temperature: float = 1.0
+     fm_unlabeled_kl_weight: float = 1.0
+     fm_teacher_checkpoints: tuple[str, ...] = ()
++    loss_type: str = "listwise"
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -138,6 +160,9 @@ class TrainingRecipe:
+             model = replace(model, d_model=table["width"])
+         targets, schedule, batches, holdout = table["targets"], table["schedule"], table["batches"], table["holdout"]
+         fm = table.get("function_matching", {})
++        loss_type = str(targets.get("loss_type", "ovn" if targets.get("multi_positive_ovn", False) else "listwise"))
++        if loss_type not in LOSS_TYPES:
++            raise ValueError(f"{file}: unsupported targets.loss_type {loss_type!r}, expected one of {LOSS_TYPES}")
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -165,6 +190,7 @@ class TrainingRecipe:
+             fm_temperature=float(fm.get("temperature", 1.0)),
+             fm_unlabeled_kl_weight=float(fm.get("unlabeled_kl_weight", 1.0)),
+             fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
++            loss_type=loss_type,
+         )
+         if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+@@ -181,6 +207,8 @@ class TrainingRecipe:
+                 "fm_prob", "fm_keep_min", "fm_keep_max", "fm_k_min",
+                 "fm_temperature", "fm_unlabeled_kl_weight", "fm_teacher_checkpoints",
+             }
++        if self.loss_type == "listwise":
++            skip.add("loss_type")
+         values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+@@ -281,6 +309,7 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             position_loss_weight=position_loss_weight,
+             position_temperature=recipe.position_temperature,
+             generator=fm_generator,
++            loss_type=recipe.loss_type,
+         )
+         return loss
+     dense = model.dense_features(batch)
+@@ -288,9 +317,19 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+         scores, position_scores = model(batch, dense, with_position_scores=True)
+     mask = batch.candidate_mask
+     target = batch.target
+-    if teacher is not None:
+-        target = distillation_target(target, teacher[batch.candidate_row], mask, recipe.teacher_weight)
+-    loss = listwise_loss(scores, target, mask, recipe.max_feeds)
++    if recipe.loss_type not in LOSS_TYPES:
++        raise ValueError(f"unsupported loss_type {recipe.loss_type!r}, expected one of {LOSS_TYPES}")
++    if recipe.loss_type == "ovn":
++        loss = ovn_listwise_loss(scores, target, mask, recipe.max_feeds)
++        if teacher is not None:
++            soft_teacher = distillation_target(target, teacher[batch.candidate_row], mask, 1.0)
++            loss = (1.0 - recipe.teacher_weight) * loss + recipe.teacher_weight * listwise_loss(
++                scores, soft_teacher, mask, recipe.max_feeds
++            )
++    else:
++        if teacher is not None:
++            target = distillation_target(target, teacher[batch.candidate_row], mask, recipe.teacher_weight)
++        loss = listwise_loss(scores, target, mask, recipe.max_feeds)
+     feed_weight = 1 - exploration[batch.feed_index]
+     return loss + production_order_loss(position_scores, batch.position, mask, feed_weight,
+                                         recipe.position_temperature, position_loss_weight)
+@@ -403,7 +442,10 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+         f"{(exploration_np > 0.5).sum()}, training feeds {len(feeds)}")
+ 
+     model = Ranker(config).to(device)
+-    model.set_dense_scaling(*dense_statistics(train, feeds, config.view))
++    model.set_dense_scaling(*dense_statistics(
++        train, feeds, config.view,
++        dedup_hist=config.dedup_hist_dense, within_cat=config.within_cat_dense,
++    ))
+     train.set_domain_mix(exploration_np)
+     exploration = torch.from_numpy(exploration_np).to(device)
+     optimizers = build_optimizers(model, recipe.learning_rate, recipe.weight_decay)
+diff --git a/tests/test_w12_precision_and_ovn.py b/tests/test_w12_precision_and_ovn.py
+new file mode 100644
+index 0000000..82be3d6
+--- /dev/null
++++ b/tests/test_w12_precision_and_ovn.py
+@@ -0,0 +1,421 @@
++"""Unit tests for Wave 12 Deliverable A: precision fixes, midrank ties, OvN loss, and dense improvements."""
++from __future__ import annotations
++
++import time
++from types import SimpleNamespace
++
++import numpy as np
++import polars as pl
++import pytest
++import torch
++from support import RECIPE_DIR
++
++from avito_ranker.ensemble.feeds import FeedIndex
++from avito_ranker.ensemble.zscore import feed_rank_z, feed_zscore
++from avito_ranker.features import finetune_extras
++from avito_ranker.model import (
++    InputColumn,
++    InputView,
++    Ranker,
++    RankerConfig,
++    dense_features,
++    load_recipe,
++)
++from avito_ranker.model.batch import Batch, unit_length
++from avito_ranker.model.config import N_COMPUTED_COLUMNS, n_within_cat_columns
++from avito_ranker.training.clean_function_matching import clean_fm_loss
++from avito_ranker.training.finetune import FinetuneRecipe, load_finetune_recipe
++from avito_ranker.training.loss import (
++    listwise_loss,
++    mean_listwise_loss,
++    mean_ovn_loss,
++    ovn_listwise_loss,
++)
++from avito_ranker.training.predict import predict
++from avito_ranker.training.train import TrainingRecipe, training_loss
++
++
++def _synthetic_view(with_pop: bool = False) -> InputView:
++    cols = [
++        InputColumn("ctx_nd_max", "clip_10"),
++        InputColumn("pre2_fe_s", "clip_10", rank_and_z=True, keep_raw=False),
++    ]
++    if with_pop:
++        cols.extend([
++            InputColumn("seq_cv_pop", "log_count"),
++            InputColumn("it_hist_all_luo", "log_count", rank_and_z=True),
++        ])
++    return InputView(tuple(cols))
++
++
++def _synthetic_batch(
++    batch_size: int = 3,
++    n_cand: int = 6,
++    n_hist: int = 5,
++    n_inputs: int = 2,
++    seed: int = 7,
++    with_history_ids: bool = True,
++) -> Batch:
++    gen = torch.Generator().manual_seed(seed)
++    cand_emb = torch.randn(batch_size, n_cand, 128, generator=gen) * 20.0
++    hist_emb = torch.randn(batch_size, n_hist, 128, generator=gen) * 20.0
++    user_emb = torch.randn(batch_size, 128, generator=gen) * 20.0
++
++    cand_mask = torch.ones(batch_size, n_cand, dtype=torch.bool)
++    cand_mask[0, -1] = False
++    hist_mask = torch.ones(batch_size, n_hist, dtype=torch.bool)
++    if batch_size > 1:
++        hist_mask[1, -2:] = False
++
++    targets = torch.zeros(batch_size, n_cand)
++    targets[:, 0] = 1.0
++    if batch_size > 1:
++        targets[1, 2] = 1.0
++
++    hist_ids = torch.arange(1, batch_size * n_hist + 1).view(batch_size, n_hist) if with_history_ids else None
++    return Batch(
++        feed_index=torch.arange(batch_size),
++        feed_size=cand_mask.sum(1),
++        history_length=hist_mask.sum(1),
++        is_anonymous=torch.zeros(batch_size, dtype=torch.bool),
++        candidate_mask=cand_mask,
++        candidate_row=torch.arange(batch_size * n_cand).view(batch_size, n_cand),
++        candidate_embedding=cand_emb,
++        candidate_unit=unit_length(cand_emb),
++        candidate_no_embedding=torch.zeros(batch_size, n_cand, dtype=torch.bool),
++        candidate_category=torch.randint(1, 5, (batch_size, n_cand), generator=gen),
++        candidate_numeric=torch.randn(batch_size, n_cand, 5, generator=gen),
++        history_mask=hist_mask,
++        history_unit=unit_length(hist_emb),
++        history_has_embedding=hist_mask.clone(),
++        history_category=torch.randint(1, 5, (batch_size, n_hist), generator=gen),
++        history_event_type=torch.randint(1, 11, (batch_size, n_hist), generator=gen),
++        history_event_source=torch.randint(0, 8, (batch_size, n_hist), generator=gen),
++        user_embedding=user_emb,
++        user_unit=unit_length(user_emb),
++        inputs=torch.randn(batch_size, n_cand, n_inputs, generator=gen),
++        target=targets * cand_mask,
++        position=torch.arange(n_cand)[None, :].expand(batch_size, n_cand).clone(),
++        history_item_id=hist_ids,
++    )
++
++
++def test_predict_computes_dense_features_in_fp32_before_autocast():
++    view = _synthetic_view()
++    cfg = RankerConfig(view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4)
++    model = Ranker(cfg)
++    model.eval()
++    batch = _synthetic_batch(n_inputs=view.n_inputs)
++    batch.candidate_row = torch.tensor([[0, 1, 2, 3, 4, 4], [5, 6, 7, 8, 9, 10], [11, 12, 13, 14, 15, 16]])
++    n_total = 17
++
++    seen_autocast: list[bool] = []
++    seen_dense_arg: list[bool] = []
++    orig_dense = model.dense_features
++    orig_forward = model.forward
++
++    def tracked_dense(b: Batch) -> torch.Tensor:
++        seen_autocast.append(torch.is_autocast_enabled("cpu"))
++        out = orig_dense(b)
++        assert out.dtype == torch.float32
++        return out
++
++    def tracked_forward(b: Batch, dense: torch.Tensor | None = None, with_position_scores: bool = False):
++        seen_dense_arg.append(dense is not None and dense.dtype == torch.float32)
++        return orig_forward(b, dense, with_position_scores=with_position_scores)
++
++    model.dense_features = tracked_dense  # type: ignore[method-assign]
++    model.forward = tracked_forward  # type: ignore[method-assign]
++
++    fake_split = SimpleNamespace(
++        n_candidates=n_total,
++        n_feeds=3,
++        device=torch.device("cpu"),
++        plan_batches=lambda feed_ids, max_c, max_f: [np.asarray(feed_ids)],
++        gather=lambda feeds: batch,
++        scatter=lambda buf, b, s: buf.__setitem__(b.candidate_row[b.candidate_mask], s[b.candidate_mask].float()),
++    )
++    scores = predict(model, fake_split, tf32=False)  # type: ignore[arg-type]
++    assert scores.shape == (n_total,)
++    assert seen_autocast == [False]
++    assert seen_dense_arg == [True]
++    assert np.isfinite(scores).all()
++
++
++def test_fp32_score_arith_backward_compat_and_precision():
++    view = _synthetic_view()
++    cfg_off = RankerConfig(view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4, use_dual_stream_ret=True)
++    cfg_on = RankerConfig(
++        view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        use_dual_stream_ret=True, fp32_score_arith=True,
++    )
++    assert "fp32_score_arith" not in cfg_off.to_dict()["model"]
++    assert cfg_on.to_dict()["model"]["fp32_score_arith"] is True
++
++    torch.manual_seed(42)
++    m_off = Ranker(cfg_off)
++    m_on = Ranker(cfg_on)
++    m_on.load_state_dict(m_off.state_dict())
++
++    batch = _synthetic_batch(n_inputs=view.n_inputs)
++    dense = m_off.dense_features(batch)
++
++    m_off.eval()
++    m_on.eval()
++    with torch.no_grad():
++        s_off_32, p_off_32 = m_off(batch, dense, with_position_scores=True)
++        s_on_32, p_on_32 = m_on(batch, dense, with_position_scores=True)
++        assert torch.equal(s_off_32, s_on_32)
++        assert torch.equal(p_off_32, p_on_32)
++
++    m_on.train()
++    with torch.autocast("cpu", dtype=torch.bfloat16):
++        scores_bf16, pos_bf16 = m_on(batch, dense, with_position_scores=True)
++    loss = scores_bf16.sum() + pos_bf16.sum()
++    loss.backward()
++    assert scores_bf16.dtype == torch.float32
++    assert pos_bf16.dtype == torch.float32
++    assert torch.isfinite(scores_bf16).all() and torch.isfinite(pos_bf16).all()
++
++
++def test_feed_rank_z_midrank_exact_ties_and_speed(monkeypatch):
++    # Feed 0: 45% zeros (9/20 zeros) + repeated tie groups; Feed 1: singleton.
++    x0 = np.array(
++        [0.0] * 9 + [3.0, 3.0, 3.0] + [1.0, 1.0] + [7.5, 2.0, 5.0, 5.0, 9.0, 0.0],
++        dtype=np.float32,
++    )
++    # 10 zeros out of 21 total in feed 0 + 1 singleton.
++    x = np.concatenate([x0, np.array([42.0], dtype=np.float32)])
++    offsets = np.array([0, len(x0)], dtype=np.int64)
++    sizes = np.array([len(x0), 1], dtype=np.int64)
++
++    out_legacy = feed_rank_z(offsets, sizes, x)
++    out_false = feed_rank_z(offsets, sizes, x, midrank_zscore=False)
++    np.testing.assert_array_equal(out_legacy, out_false)
++    # Legacy breaks zero ties strictly by index order:
++    zero_idx = np.where(x0 == 0.0)[0]
++    assert len(np.unique(out_legacy[:len(x0), 0][zero_idx])) == len(zero_idx)
++
++    out_mid = feed_rank_z(offsets, sizes, x, midrank_zscore=True)
++    # 10 zeros occupy sorted slots 0..9 -> average rank 4.5 / 20 = 0.225.
++    expected_zero_rk = np.float32(4.5 / (len(x0) - 1))
++    np.testing.assert_allclose(out_mid[:len(x0), 0][zero_idx], expected_zero_rk, atol=1e-7)
++    # Permutation invariance: shuffled feed gives permuted identical midranks and z-scores.
++    rng = np.random.default_rng(123)
++    perm = rng.permutation(len(x0))
++    out_perm = feed_rank_z(np.array([0], dtype=np.int64), np.array([len(x0)], dtype=np.int64), x0[perm], True)
++    np.testing.assert_allclose(out_perm[:, 0], out_mid[:len(x0), 0][perm], atol=1e-7)
++    np.testing.assert_allclose(out_perm[:, 1], out_mid[:len(x0), 1][perm], atol=1e-6)
++    # Singleton feed gets 0.5 rank and 0.0 z-score.
++    assert out_mid[-1, 0] == pytest.approx(0.5)
++    assert out_mid[-1, 1] == pytest.approx(0.0)
++
++    # Check feed_zscore + finetune_extras.count_columns midrank plumbing.
++    feeds_idx = FeedIndex(table=None, sizes=sizes, offsets=offsets)  # type: ignore[arg-type]
++    np.testing.assert_allclose(feed_zscore(feeds_idx, x, midrank_zscore=True), out_mid[:, 1])
++
++    fake_counts = {"it_hist_all_luo": x0.copy(), "it_hist_et1_luo": np.ones_like(x0)}
++    fake_feeds_df = pl.DataFrame({"cand_off": [0], "M": [len(x0)]})
++    monkeypatch.setattr(finetune_extras.item_counts, "leave_user_out_counts", lambda *a, **k: fake_counts)
++    monkeypatch.setattr(finetune_extras, "read_feeds", lambda _split: fake_feeds_df)
++    cols_mid = finetune_extras.count_columns("val", None, midrank_zscore=True)  # type: ignore[arg-type]
++    np.testing.assert_allclose(cols_mid["it_hist_all_luo_rk"][zero_idx], expected_zero_rk, atol=1e-7)
++
++    # Vectorized speed test: 1,000 feeds x 256 candidates with 45% zeros.
++    n_feeds_bench, m_bench = 1000, 256
++    bench_x = rng.gamma(1.0, 2.0, size=(n_feeds_bench, m_bench)).astype(np.float32)
++    bench_x[rng.random(bench_x.shape) < 0.45] = 0.0
++    flat_x = bench_x.ravel()
++    off_b = np.arange(n_feeds_bench, dtype=np.int64) * m_bench
++    sz_b = np.full(n_feeds_bench, m_bench, dtype=np.int64)
++    feed_rank_z(off_b[:2], sz_b[:2], flat_x[: 2 * m_bench], midrank_zscore=True)  # warmup
++    t0 = time.perf_counter()
++    res_b = feed_rank_z(off_b, sz_b, flat_x, midrank_zscore=True)
++    elapsed = time.perf_counter() - t0
++    assert res_b.shape == (n_feeds_bench * m_bench, 2)
++    assert elapsed < 1.5
++
++
++def test_ovn_loss_single_click_equivalence_and_multi_positive_non_competition():
++    torch.manual_seed(0)
++    mask = torch.tensor([
++        [True, True, True, True, False],
++        [True, True, True, False, False],
++    ])
++    scores = torch.randn(2, 5, requires_grad=True)
++    targets_single = torch.tensor([
++        [0.0, 2.5, 0.0, 0.0, 0.0],
++        [1.0, 0.0, 0.0, 0.0, 0.0],
++    ])
++
++    ovn_train = ovn_listwise_loss(scores, targets_single, mask, max_feeds=4)
++    ce_train = listwise_loss(scores, targets_single, mask, max_feeds=4)
++    assert abs(ovn_train.item() - ce_train.item()) < 1e-6
++
++    ovn_ft = mean_ovn_loss(scores, targets_single, mask)
++    ce_ft = mean_listwise_loss(scores, targets_single, mask)
++    assert abs(ovn_ft.item() - ce_ft.item()) < 1e-6
++
++    # Padding invariance even with NaN/99.0 garbage in masked slots.
++    padded_scores = scores.detach().clone()
++    padded_scores[~mask] = float("nan")
++    padded_scores.requires_grad_(True)
++    padded_targets = targets_single.clone()
++    padded_targets[~mask] = 99.0
++    ovn_nan = mean_ovn_loss(padded_scores, padded_targets, mask)
++    assert abs(ovn_nan.item() - ovn_ft.item()) < 1e-6
++    ovn_nan.backward()
++    assert torch.isfinite(padded_scores.grad).all()
++    assert torch.equal(padded_scores.grad[~mask], torch.zeros_like(padded_scores.grad[~mask]))
++
++    # Multi-positive non-competition: varying score of positive p2 must not alter gradient on p1.
++    grads_p1 = []
++    for s_p2 in (-12.0, 0.0, 12.0):
++        s_mp = torch.tensor([[2.0, s_p2, -0.5, 0.3, -1.2]], requires_grad=True)
++        t_mp = torch.tensor([[1.0, 3.0, 0.0, 0.0, 0.0]])
++        m_mp = torch.ones_like(s_mp, dtype=torch.bool)
++        loss_mp = mean_ovn_loss(s_mp, t_mp, m_mp)
++        loss_mp.backward()
++        grads_p1.append(s_mp.grad[0, 0].item())
++        # Same negative gap -> weight 3.0 on p2 gets 3x weight relative to 1.0 on p1.
++        if s_p2 == 2.0:
++            assert s_mp.grad[0, 1].item() == pytest.approx(3.0 * s_mp.grad[0, 0].item(), rel=1e-6)
++    assert max(grads_p1) - min(grads_p1) < 1e-7
++
++    # Edge cases: |P| = 0, |N| = 0 (all clicked), single-candidate feed -> 0 loss and finite 0 grads.
++    edge_scores = torch.tensor([
++        [0.4, -0.2, 1.1, 0.0],   # |P| = 0
++        [0.4, -0.2, 1.1, 9.0],   # |N| = 0 (all valid candidates positive)
++        [0.8, 0.0, 0.0, 0.0],    # M = 1, clicked
++    ], requires_grad=True)
++    edge_targets = torch.tensor([
++        [0.0, 0.0, 0.0, 0.0],
++        [1.0, 2.0, 1.0, 0.0],
++        [1.0, 0.0, 0.0, 0.0],
++    ])
++    edge_mask = torch.tensor([
++        [True, True, True, True],
++        [True, True, True, False],
++        [True, False, False, False],
++    ])
++    assert ovn_listwise_loss(edge_scores, edge_targets, edge_mask, max_feeds=4).item() == 0.0
++    loss_edge = mean_ovn_loss(edge_scores, edge_targets, edge_mask)
++    assert loss_edge.item() == 0.0
++    loss_edge.backward()
++    assert torch.isfinite(edge_scores.grad).all()
++    assert torch.equal(edge_scores.grad, torch.zeros_like(edge_scores))
++
++
++def test_ovn_recipe_and_training_step_plumbing(tmp_path):
++    base_toml = (RECIPE_DIR / "student_wide.toml").read_text(encoding="utf-8")
++    ovn_toml = tmp_path / "student_ovn.toml"
++    ovn_toml.write_text(base_toml.replace("[targets]\n", '[targets]\nloss_type = "ovn"\n', 1), encoding="utf-8")
++
++    recipe_default = TrainingRecipe.read(RECIPE_DIR / "student_wide.toml")
++    assert recipe_default.loss_type == "listwise"
++    assert "loss_type" not in recipe_default.settings()
++
++    recipe_ovn = TrainingRecipe.read(ovn_toml)
++    assert recipe_ovn.loss_type == "ovn"
++    assert recipe_ovn.settings()["loss_type"] == "ovn"
++
++    ft_default = load_finetune_recipe()
++    assert ft_default.loss_type == "listwise"
++    ft_toml = tmp_path / "ft_ovn.toml"
++    ft_toml.write_text(
++        (RECIPE_DIR / "finetune.toml").read_text(encoding="utf-8") + '\nloss_type = "ovn"\n',
++        encoding="utf-8",
++    )
++    ft_ovn = load_finetune_recipe(ft_toml)
++    assert ft_ovn.loss_type == "ovn"
++    with pytest.raises(ValueError, match="loss_type"):
++        FinetuneRecipe(**{**ft_default.__dict__, "loss_type": "invalid"})
++
++    # Verify training_loss & clean_fm_loss accept loss_type="ovn" cleanly with finite grads.
++    view = load_recipe(recipe_ovn.model_recipe).view
++    cfg = RankerConfig(view=view, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4)
++    model = Ranker(cfg)
++    small_recipe = TrainingRecipe(**{**recipe_ovn.__dict__, "model": cfg, "max_feeds": 4})
++    batch = _synthetic_batch(batch_size=2, n_cand=6, n_hist=4, n_inputs=view.n_inputs)
++    batch.domain_mix = torch.tensor([[0.8, 0.2, 0.0], [0.5, 0.5, 0.0]])
++    exploration = torch.tensor([0.2, 0.5])
++    teacher_scores = torch.randn(12)
++    loss = training_loss(model, batch, small_recipe, teacher_scores, exploration, position_loss_weight=0.1)
++    assert torch.isfinite(loss)
++    loss.backward()
++
++    fm_scores = torch.randn(2, 6, requires_grad=True)
++    fm_loss = clean_fm_loss(
++        fm_scores, torch.randn(2, 6), batch.target, batch.candidate_mask, max_feeds=2, loss_type="ovn",
++    )
++    assert torch.isfinite(fm_loss)
++    fm_loss.backward()
++    assert torch.isfinite(fm_scores.grad).all()
++
++
++def test_dedup_hist_dense_and_within_cat_dense():
++    view_pop = _synthetic_view(with_pop=True)
++    cfg_base = RankerConfig(view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4)
++    cfg_dedup = RankerConfig(view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4, dedup_hist_dense=True)
++    cfg_cat = RankerConfig(view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4, within_cat_dense=True)
++
++    assert cfg_base.n_dense == N_COMPUTED_COLUMNS + view_pop.n_dense_columns
++    # 3 numeric (f2, f4, f5) + 2 pop inputs (seq_cv_pop, it_hist_all_luo) = 5 columns.
++    assert n_within_cat_columns(view_pop) == 5
++    assert cfg_cat.n_dense == cfg_base.n_dense + 5
++    assert "dedup_hist_dense" not in cfg_base.to_dict()["model"]
++    assert cfg_dedup.to_dict()["model"]["dedup_hist_dense"] is True
++    assert cfg_cat.to_dict()["model"]["within_cat_dense"] is True
++
++    # Build history with 3 identical duplicates of item 10 and 1 occurrence of item 20.
++    batch = _synthetic_batch(batch_size=1, n_cand=4, n_hist=4, n_inputs=view_pop.n_inputs)
++    emb_a = torch.zeros(128)
++    emb_a[0] = 50.0
++    emb_b = torch.zeros(128)
++    emb_b[1] = 50.0
++    batch.history_item_id = torch.tensor([[10, 10, 10, 20]])
++    batch.history_unit = torch.stack([unit_length(emb_a), unit_length(emb_a), unit_length(emb_a), unit_length(emb_b)])[None]
++    batch.history_mask = torch.ones(1, 4, dtype=torch.bool)
++    batch.history_has_embedding = torch.ones(1, 4, dtype=torch.bool)
++    # Candidate 0 aligns with emb_a (cos=1 with 3 duplicates, 0 with emb_b), candidate 1 neutral.
++    cand_0 = torch.zeros(128)
++    cand_0[0] = 50.0
++    batch.candidate_embedding[0, 0] = cand_0
++    batch.candidate_unit = unit_length(batch.candidate_embedding)
++
++    d_base = dense_features(batch, view_pop, dedup_hist=False)
++    d_dedup = dense_features(batch, view_pop, dedup_hist=True)
++    # best (col 19), best_newest_8 (20), best_newest_32 (21), mean (22) unchanged;
++    # soft_max (23) and top3 (24) reflect deduplicated unique history items!
++    torch.testing.assert_close(d_base[..., 19:23], d_dedup[..., 19:23])
++    # top3 without dedup = (1 + 1 + 1) / 3 = 1.0; with dedup = (1 + 0 - 1.5 - ...) -> top3 over [1, 0, -1.5] = -1/6!
++    assert d_base[0, 0, 24].item() == pytest.approx(1.0, abs=1e-4)
++    assert d_dedup[0, 0, 24].item() == pytest.approx((1.0 + 0.0 - 1.5) / 3.0, abs=1e-4)
++
++    batch_no_id = _synthetic_batch(n_inputs=view_pop.n_inputs, with_history_ids=False)
++    with pytest.raises(ValueError, match="history_item_id"):
++        dense_features(batch_no_id, view_pop, dedup_hist=True)
++
++    # Check within_cat_dense exact category z-scores & singleton zeroing.
++    batch_cat = _synthetic_batch(batch_size=1, n_cand=5, n_hist=4, n_inputs=view_pop.n_inputs)
++    batch_cat.candidate_mask = torch.tensor([[True, True, True, True, False]])
++    # Slots 0, 1, 2 share category 7; slot 3 is singleton category 9; slot 4 is padding.
++    batch_cat.candidate_category = torch.tensor([[7, 7, 7, 9, 7]])
++    batch_cat.candidate_numeric[0, :4, 1] = torch.tensor([10.0, 20.0, 30.0, 500.0])  # f2
++
++    d_cat = dense_features(batch_cat, view_pop, within_cat=True)
++    assert d_cat.shape[-1] == cfg_cat.n_dense
++    f2_catz = d_cat[0, :, cfg_base.n_dense]
++    expected_cat7 = np.array([-1.2247448, 0.0, 1.2247448], dtype=np.float32)
++    np.testing.assert_allclose(f2_catz[:3].numpy(), expected_cat7, atol=1e-4)
++    assert f2_catz[3].item() == 0.0  # singleton category
++    assert f2_catz[4].item() == 0.0  # padded slot
++
++    # Full forward + backward with Ranker constructed using within_cat_dense=True & dedup_hist_dense=True.
++    model = Ranker(RankerConfig(
++        view=view_pop, d_model=32, n_heads=2, n_blocks=1, retrieval_slots=4,
++        dedup_hist_dense=True, within_cat_dense=True,
++    ))
++    scores = model(batch_cat)
++    assert scores.shape == (1, 5)
++    scores.sum().backward()

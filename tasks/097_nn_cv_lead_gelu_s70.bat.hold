@@ -1,0 +1,8 @@
+@echo off
+REM 20.11 near transformer + tower + lead, GELU, second seed 70 (~4.5 h); judge K/R vs s65 + ReLU seeds s50, s54, s56
+if not exist D:\avitoTech\feats\covis_nn\DONE (echo features not ready >> runs_nn_cv_lead_gelu_s70.log & goto :eof)
+if not exist D:\avitoTech\feats\lead_rnd\DONE (echo features not ready >> runs_nn_cv_lead_gelu_s70.log & goto :eof)
+if not exist runs\nn_cv_lead_gelu_s70\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_cv_lead_gelu_s70 --epochs 12 --seed 70 --aux-pos 1.0 --aux-tau 3 --eval-every 15000 --ema 0.999 --istat --covis --hist-norm --item-mlp --fp32-sim --act gelu --exclude-dir %FEATS%\train --lead --lead-dir D:\avitoTech\feats\lead_rnd >> runs_nn_cv_lead_gelu_s70.log 2>&1
+)
+if exist runs\nn_cv_lead_gelu_s70\submission.parquet echo done > tasks\097_nn_cv_lead_gelu_s70.done

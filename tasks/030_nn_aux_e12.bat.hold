@@ -1,0 +1,11 @@
+@echo off
+REM long run 4: 12 epochs, seed 15, EMA 0.999, WITHOUT the 32 feature files (OOF for stack v3; compare with e8b) — test of epochs > 8
+set EXTRA2=--istat
+for /f "delims=" %%F in ('%PY% pick_flags2.py 2^>^> runs_pick_flags.log') do set EXTRA2=%%F
+set ARCH=
+for /f "delims=" %%F in ('%PY% pick_flags3.py 2^>^> runs_pick_flags.log') do set ARCH=%%F
+echo flags for nn_aux_e12: [%EXTRA2% %ARCH%] >> runs_pick_flags.log
+if not exist runs\nn_aux_e12\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_aux_e12 --aux-pos 0.3 --epochs 12 --eval-every 15000 --seed 15 --ema 0.999 --exclude-dir %FEATS%\train %EXTRA2% %ARCH% >> runs_nn_aux_e12.log 2>&1
+)
+if exist runs\nn_aux_e12\submission.parquet echo done > tasks\030_nn_aux_e12.done

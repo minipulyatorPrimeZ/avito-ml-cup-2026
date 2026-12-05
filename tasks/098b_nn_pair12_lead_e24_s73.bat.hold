@@ -1,0 +1,12 @@
+@echo off
+REM 22.11 HL-2 near pair 24 ep (~6.4 h): epochs past 16; vs s64, s69
+if not exist D:\avitoTech\feats\covis_pair\DONE (echo features not ready >> runs_nn_pair12_lead_e24_s73.log & goto :eof)
+if not exist D:\avitoTech\feats\lead_rnd\DONE (echo features not ready >> runs_nn_pair12_lead_e24_s73.log & goto :eof)
+if not exist runs\nn_pair12_lead_e24_s73\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_pair12_lead_e24_s73 --epochs 24 --seed 73 --aux-pos 1.0 --aux-tau 3 --eval-every 15000 --ema 0.999 --istat --covis --hist-norm --item-mlp --fp32-sim --exclude-dir %FEATS%\train --lead --lead-dir D:\avitoTech\feats\lead_rnd --arch pair --pair-cv --pair-topk 8 --pair-last 4 >> runs_nn_pair12_lead_e24_s73.log 2>&1
+)
+if not exist runs\nn_pair12_lead_e24_s73\submission.parquet (
+  echo retry with max-tokens 8000 >> runs_nn_pair12_lead_e24_s73.log
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_pair12_lead_e24_s73 --epochs 24 --seed 73 --aux-pos 1.0 --aux-tau 3 --eval-every 15000 --ema 0.999 --istat --covis --hist-norm --item-mlp --fp32-sim --exclude-dir %FEATS%\train --lead --lead-dir D:\avitoTech\feats\lead_rnd --arch pair --pair-cv --pair-topk 8 --pair-last 4 --max-tokens 8000 >> runs_nn_pair12_lead_e24_s73.log 2>&1
+)
+if exist runs\nn_pair12_lead_e24_s73\submission.parquet echo done > tasks\098b_nn_pair12_lead_e24_s73.done

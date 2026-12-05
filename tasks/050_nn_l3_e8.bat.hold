@@ -1,0 +1,6 @@
+@echo off
+REM long run 6 (07.11 night): 3 decoder layers at 8 epochs with EMA (1 epoch: -0.0028, learns slower per step).
+if not exist runs\nn_l3_e8\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_l3_e8 --aux-pos 0.3 --epochs 8 --eval-every 10000 --seed 17 --ema 0.999 --exclude-dir %FEATS%\train --istat --layers 3 >> runs_nn_l3_e8.log 2>&1
+)
+if exist runs\nn_l3_e8\submission.parquet echo done > tasks\050_nn_l3_e8.done

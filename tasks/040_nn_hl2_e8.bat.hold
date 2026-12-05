@@ -1,0 +1,8 @@
+@echo off
+REM long run 5 (07.11 night): capacity at full training length. 1-epoch tests favour the small net (hl2 -0.0009, l3 -0.0028,
+REM d192 -0.0064), but nets are still improving at 8 epochs, so test the least risky option (2-layer history encoder, helps
+REM long histories where we lose most) at 8 epochs with EMA. Compare with e8b 0.3849 / e8c (both 8 ep, EMA).
+if not exist runs\nn_hl2_e8\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_hl2_e8 --aux-pos 0.3 --epochs 8 --eval-every 10000 --seed 16 --ema 0.999 --exclude-dir %FEATS%\train --istat --hist-layers 2 >> runs_nn_hl2_e8.log 2>&1
+)
+if exist runs\nn_hl2_e8\submission.parquet echo done > tasks\040_nn_hl2_e8.done

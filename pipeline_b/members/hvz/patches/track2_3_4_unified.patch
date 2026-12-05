@@ -1,0 +1,4116 @@
+diff --git a/avito_ranker/data/loader.py b/avito_ranker/data/loader.py
+index 1c494ec..faf35e3 100644
+--- a/avito_ranker/data/loader.py
++++ b/avito_ranker/data/loader.py
+@@ -84,6 +84,7 @@ class SplitTensors:
+     # Set by the stages that need them.
+     domain_mix: Tensor | None = None       # float32 [n_feeds, 3], see set_domain_mix
+     finetune_extras: Tensor | None = None  # float32 [n_candidates, n_extras], see attach_finetune_extras
++    history_item_id: Tensor | None = None  # int32 [n_history], item ids of history events when available
+ 
+     @property
+     def n_feeds(self) -> int:
+@@ -208,6 +209,8 @@ class SplitTensors:
+             batch.finetune_extras = self.finetune_extras[row]
+         if with_positions and self.candidate_position is not None:
+             batch.position = self.candidate_position[row].long()
++        if self.history_item_id is not None:
++            batch.history_item_id = self.history_item_id[event].long()
+         return batch
+ 
+     def scatter(self, flat_scores: Tensor, batch: Batch, scores: Tensor) -> None:
+@@ -309,4 +312,5 @@ def load_split(split: str, view: InputView | str, device: str | torch.device = "
+         history_event_source=on_device(flat("hist_event_source")),
+         item_table=on_device(np.array(read_item_embeddings(split))),
+         inputs=_inputs_on_device(split, view, device),
++        history_item_id=on_device(flat("hist_item_id")) if has_flat(split, "hist_item_id") else None,
+     )
+diff --git a/avito_ranker/features/build_lag_asof_design.py b/avito_ranker/features/build_lag_asof_design.py
+new file mode 100644
+index 0000000..56189c2
+--- /dev/null
++++ b/avito_ranker/features/build_lag_asof_design.py
+@@ -0,0 +1,713 @@
++"""Build multi-lag strictly causal as-of popularity design tables from parquet shards (Track 4).
++
++Computes 4 fixed-width (``width = 4d``) strictly causal windows ``L in {1, 5, 9, 12}`` days
++plus the finite ``L = inf`` code:
++
++    window(feed_ts, L) = [feed_ts - (L + width) * 86400, feed_ts - L * 86400)
++
++No impression or history event with ``ts >= feed_ts - L * 86400`` ever enters the window.
++Uses time-bucketed memmap streaming so RSS stays bounded even on full 512-shard runs.
++"""
++from __future__ import annotations
++
++import argparse
++import gc
++import json
++import math
++import tempfile
++from collections.abc import Sequence
++from dataclasses import dataclass
++from pathlib import Path
++
++import numpy as np
++import polars as pl
++
++from avito_ranker.model.dense import LAG_INF_DAYS
++
++SECONDS_PER_DAY = 86400
++DEFAULT_LAGS: tuple[int, ...] = (1, 5, 9, 12)
++DEFAULT_WINDOW_DAYS = 4
++
++
++@dataclass(frozen=True)
++class LagAsofDesignSummary:
++    """Metadata and file inventory emitted by :func:`build_lag_asof_design`."""
++
++    out_dir: Path
++    lags: tuple[int, ...]
++    window_days: int
++    lag_inf_days: float
++    corpus_ts_min: int
++    corpus_ts_max: int
++    n_corpus_feeds: int
++    n_query_feeds: int
++    n_query_candidates: int
++    n_unique_query_items: int
++    with_event_types: bool
++    feed_table_path: Path
++    feed_lag_cond_path: Path
++    manifest_path: Path
++
++
++def resolve_shards(spec: str | Path | Sequence[str | Path]) -> list[Path]:
++    """Resolve a directory, glob pattern, or explicit sequence into sorted parquet paths."""
++    if isinstance(spec, (list, tuple)):
++        out: list[Path] = []
++        for item in spec:
++            out.extend(resolve_shards(item))
++        return sorted(dict.fromkeys(out))
++    p = Path(spec)
++    if p.is_dir():
++        files = sorted(p.glob("*.parquet"))
++    elif any(ch in str(spec) for ch in "*?["):
++        parent = Path(str(spec)).parent
++        pattern = Path(str(spec)).name
++        files = sorted(parent.glob(pattern))
++    elif p.is_file():
++        files = [p]
++    else:
++        raise FileNotFoundError(f"Shard path/pattern not found: {spec}")
++    if not files:
++        raise FileNotFoundError(f"No parquet shards matched: {spec}")
++    return files
++
++
++def encode_lag_cond_numpy(
++    lag_days: np.ndarray,
++    is_inf: np.ndarray,
++    valid_cov: np.ndarray,
++    lag_inf_days: float = LAG_INF_DAYS,
++) -> np.ndarray:
++    """Encode ``[log1p(L), is_inf, valid_cov]`` as finite float32 arrays."""
++    days = np.asarray(lag_days, dtype=np.float32)
++    inf_mask = np.asarray(is_inf, dtype=bool) | (~np.isfinite(days)) | (days < 0)
++    clean_days = np.where(inf_mask, np.float32(lag_inf_days), np.maximum(days, 0.0))
++    log_lag = np.log1p(clean_days).astype(np.float32)
++    inf_f = inf_mask.astype(np.float32)
++    cov_f = np.where(
++        inf_mask,
++        np.float32(0.0),
++        np.clip(np.nan_to_num(np.asarray(valid_cov, dtype=np.float32), nan=0.0), 0.0, 1.0),
++    )
++    return np.stack([log_lag, inf_f, cov_f], axis=-1).astype(np.float32)
++
++
++def _map_to_query_vocab(items: np.ndarray, vocab: np.ndarray) -> np.ndarray:
++    """Map global item ids to compact indices ``0..len(vocab)-1``, or ``-1`` if absent."""
++    if len(items) == 0 or len(vocab) == 0:
++        return np.empty(0, dtype=np.int32)
++    items_i64 = np.asarray(items, dtype=np.int64)
++    pos = np.searchsorted(vocab, items_i64)
++    in_bounds = pos < len(vocab)
++    matched = np.zeros_like(in_bounds)
++    matched[in_bounds] = vocab[pos[in_bounds]] == items_i64[in_bounds]
++    return pos[matched].astype(np.int32)
++
++
++def _map_hist_to_query_vocab(
++    items: np.ndarray,
++    vocab: np.ndarray,
++    event_types: np.ndarray | None = None,
++) -> tuple[np.ndarray, np.ndarray | None]:
++    """Filter history items (and optional event types) to ``vocab`` indices."""
++    if len(items) == 0 or len(vocab) == 0:
++        empty_et = np.empty(0, dtype=np.int8) if event_types is not None else None
++        return np.empty(0, dtype=np.int32), empty_et
++    items_i64 = np.asarray(items, dtype=np.int64)
++    pos = np.searchsorted(vocab, items_i64)
++    in_bounds = pos < len(vocab)
++    matched = np.zeros_like(in_bounds)
++    matched[in_bounds] = vocab[pos[in_bounds]] == items_i64[in_bounds]
++    kept_et = np.asarray(event_types, dtype=np.int8)[matched] if event_types is not None else None
++    return pos[matched].astype(np.int32), kept_et
++
++
++def _apply_window_delta(
++    buf_imp: np.ndarray,
++    buf_hist: np.ndarray,
++    c_items: np.ndarray,
++    h_items: np.ndarray,
++    sign: int,
++    buf_et: dict[int, np.ndarray] | None = None,
++    h_ets: np.ndarray | None = None,
++) -> None:
++    """Add (``sign=+1``) or subtract (``sign=-1``) item counts on contiguous memmap slices."""
++    v = len(buf_imp)
++    if len(c_items) > 0:
++        if len(c_items) >= 4096:
++            cnt = np.bincount(c_items, minlength=v).astype(np.int32)
++            if sign > 0:
++                buf_imp += cnt
++            else:
++                buf_imp -= cnt
++        else:
++            np.add.at(buf_imp, c_items, sign)
++    if len(h_items) > 0:
++        if len(h_items) >= 4096:
++            cnt = np.bincount(h_items, minlength=v).astype(np.int32)
++            if sign > 0:
++                buf_hist += cnt
++            else:
++                buf_hist -= cnt
++        else:
++            np.add.at(buf_hist, h_items, sign)
++        if buf_et is not None and h_ets is not None:
++            for et, arr in buf_et.items():
++                sel = h_items[h_ets == et]
++                if len(sel) == 0:
++                    continue
++                if len(sel) >= 4096:
++                    cnt = np.bincount(sel, minlength=v).astype(np.int32)
++                    if sign > 0:
++                        arr += cnt
++                    else:
++                        arr -= cnt
++                else:
++                    np.add.at(arr, sel, sign)
++
++
++def _compute_window_cov(
++    q_ts: int,
++    lag_days: int,
++    window_days: int,
++    corpus_ts_min: int,
++    corpus_ts_max: int,
++) -> float:
++    """Temporal fraction of ``[q_ts - (L + W)*86400, q_ts - L*86400)`` covered by corpus."""
++    width_sec = window_days * SECONDS_PER_DAY
++    hi_ts = q_ts - lag_days * SECONDS_PER_DAY
++    lo_ts = hi_ts - width_sec
++    avail_hi = min(hi_ts, corpus_ts_max + 1)
++    avail_lo = max(lo_ts, corpus_ts_min)
++    valid_sec = max(0, avail_hi - avail_lo)
++    return min(1.0, float(valid_sec) / float(width_sec)) if width_sec > 0 else 0.0
++
++
++def _load_query_stream(
++    query_shards: list[Path],
++) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
++    """Read query feeds, sort canonically by ``(timestamp, feed_id)``, return flat candidate vocab indices."""
++    meta_parts: list[pl.DataFrame] = []
++    cand_lists: list[np.ndarray] = []
++    feed_chunks_m: list[np.ndarray] = []
++
++    offset = 0
++    for p in query_shards:
++        df = pl.read_parquet(p, columns=["feed_id", "timestamp", "item_id"])
++        lens = df["item_id"].list.len().to_numpy().astype(np.int32)
++        c_flat = df["item_id"].explode().drop_nulls().to_numpy().astype(np.int64)
++        n = len(df)
++        local_idx = np.arange(offset, offset + n, dtype=np.int64)
++        offset += n
++        meta_parts.append(pl.DataFrame({
++            "feed_id": df["feed_id"].cast(pl.Int64),
++            "timestamp": df["timestamp"].cast(pl.Int64),
++            "M": lens,
++            "orig_idx": local_idx,
++        }))
++        cand_lists.append(c_flat)
++        feed_chunks_m.append(lens)
++        del df
++
++    meta = pl.concat(meta_parts, how="vertical").sort(["timestamp", "feed_id"])
++    del meta_parts
++    raw_c = np.concatenate(cand_lists) if cand_lists else np.empty(0, dtype=np.int64)
++    raw_m = np.concatenate(feed_chunks_m) if feed_chunks_m else np.empty(0, dtype=np.int32)
++    raw_off = np.r_[0, np.cumsum(raw_m, dtype=np.int64)[:-1]] if len(raw_m) else np.empty(0, dtype=np.int64)
++
++    order = meta["orig_idx"].to_numpy()
++    q_m = meta["M"].to_numpy().astype(np.int32)
++    q_feed_id = meta["feed_id"].to_numpy().astype(np.int64)
++    q_ts = meta["timestamp"].to_numpy().astype(np.int64)
++    q_off = np.r_[0, np.cumsum(q_m, dtype=np.int64)[:-1]] if len(q_m) else np.empty(0, dtype=np.int64)
++
++    # Reorder candidate arrays to canonical (timestamp, feed_id) order
++    n_total_cand = int(q_m.sum())
++    q_cand_global = np.empty(n_total_cand, dtype=np.int64)
++    cur = 0
++    for idx_orig in order:
++        sz = int(raw_m[idx_orig])
++        if sz > 0:
++            s0 = int(raw_off[idx_orig])
++            q_cand_global[cur:cur + sz] = raw_c[s0:s0 + sz]
++            cur += sz
++    del raw_c, raw_m, raw_off, cand_lists, feed_chunks_m
++
++    vocab = np.unique(q_cand_global)
++    q_cand_local = np.searchsorted(vocab, q_cand_global).astype(np.int32)
++    del q_cand_global
++    return q_feed_id, q_ts, q_m, q_off, q_cand_local, vocab
++
++
++def _build_sorted_corpus_memmap(
++    corpus_shards: list[Path],
++    vocab: np.ndarray,
++    scratch: Path,
++    with_event_types: bool,
++    bucket_target_feeds: int = 250_000,
++) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, int, int]:
++    """Stream corpus shards into time-sorted flat memmaps filtered to ``vocab``."""
++    meta_parts: list[pl.DataFrame] = []
++    for s_idx, p in enumerate(corpus_shards):
++        df_m = pl.read_parquet(p, columns=["feed_id", "timestamp"])
++        n = len(df_m)
++        meta_parts.append(pl.DataFrame({
++            "timestamp": df_m["timestamp"].cast(pl.Int64),
++            "feed_id": df_m["feed_id"].cast(pl.Int64),
++            "shard_idx": np.full(n, s_idx, dtype=np.int32),
++            "row_idx": np.arange(n, dtype=np.int32),
++        }))
++        del df_m
++
++    c_meta = pl.concat(meta_parts, how="vertical").sort(["timestamp", "feed_id"])
++    del meta_parts
++    n_feeds = len(c_meta)
++    if n_feeds == 0:
++        empty_i64 = np.empty(0, dtype=np.int64)
++        empty_i32 = np.empty(0, dtype=np.int32)
++        empty_i8 = np.empty(0, dtype=np.int8) if with_event_types else None
++        return empty_i64, np.zeros(1, np.int64), np.zeros(1, np.int64), empty_i32, empty_i32, empty_i8, 0, -1
++
++    ts_sorted = c_meta["timestamp"].to_numpy()
++    ts_min, ts_max = int(ts_sorted[0]), int(ts_sorted[-1])
++    n_buckets = max(1, math.ceil(n_feeds / bucket_target_feeds))
++    bucket_bounds = np.linspace(0, n_feeds, n_buckets + 1, dtype=np.int64)
++
++    # Assign bucket id back to (shard_idx, row_idx)
++    shard_col = c_meta["shard_idx"].to_numpy()
++    row_col = c_meta["row_idx"].to_numpy()
++    sorted_pos_by_sr = np.arange(n_feeds, dtype=np.int64)
++    bucket_of_feed = np.empty(n_feeds, dtype=np.int32)
++    for b in range(n_buckets):
++        bucket_of_feed[bucket_bounds[b]:bucket_bounds[b + 1]] = b
++
++    # Build per-shard lookup arrays for bucket and position within bucket
++    pos_in_bucket = np.empty(n_feeds, dtype=np.int32)
++    for b in range(n_buckets):
++        s0, s1 = int(bucket_bounds[b]), int(bucket_bounds[b + 1])
++        pos_in_bucket[s0:s1] = np.arange(s1 - s0, dtype=np.int32)
++
++    shard_offsets = np.zeros(len(corpus_shards) + 1, dtype=np.int64)
++    for s_idx in range(len(corpus_shards)):
++        shard_offsets[s_idx + 1] = shard_offsets[s_idx] + int((shard_col == s_idx).sum())
++
++    flat_bucket = np.empty(n_feeds, dtype=np.int32)
++    flat_bpos = np.empty(n_feeds, dtype=np.int32)
++    flat_bucket[shard_offsets[shard_col] + row_col] = bucket_of_feed
++    flat_bpos[shard_offsets[shard_col] + row_col] = pos_in_bucket
++    del c_meta, shard_col, row_col, sorted_pos_by_sr, bucket_of_feed, pos_in_bucket
++
++    # Write per-bucket unsorted records while streaming shards once
++    bucket_paths = [scratch / f"bucket_{b}.bin" for b in range(n_buckets)]
++    handles = [bp.open("wb") for bp in bucket_paths]
++    cols = ["item_id", "history__item_id"] + (["history__event_type"] if with_event_types else [])
++    try:
++        for s_idx, p in enumerate(corpus_shards):
++            df = pl.read_parquet(p, columns=cols)
++            n = len(df)
++            s0 = int(shard_offsets[s_idx])
++            f_buckets = flat_bucket[s0:s0 + n]
++            f_bpos = flat_bpos[s0:s0 + n]
++
++            c_lens = df["item_id"].list.len().to_numpy().astype(np.int32)
++            c_all = df["item_id"].explode().drop_nulls().to_numpy()
++            c_offs = np.r_[0, np.cumsum(c_lens, dtype=np.int64)]
++
++            h_lens = df["history__item_id"].list.len().to_numpy().astype(np.int32)
++            h_all = df["history__item_id"].explode().drop_nulls().to_numpy()
++            h_offs = np.r_[0, np.cumsum(h_lens, dtype=np.int64)]
++            h_et_all = (
++                df["history__event_type"].explode().drop_nulls().to_numpy().astype(np.int8)
++                if with_event_types else None
++            )
++
++            for b in np.unique(f_buckets):
++                fh = handles[int(b)]
++                sel_rows = np.flatnonzero(f_buckets == b)
++                for r in sel_rows:
++                    c_loc = _map_to_query_vocab(c_all[c_offs[r]:c_offs[r + 1]], vocab)
++                    h_slice = h_all[h_offs[r]:h_offs[r + 1]]
++                    et_slice = h_et_all[h_offs[r]:h_offs[r + 1]] if h_et_all is not None else None
++                    h_loc, et_loc = _map_hist_to_query_vocab(h_slice, vocab, et_slice)
++                    header = np.array([int(f_bpos[r]), len(c_loc), len(h_loc)], dtype=np.int32)
++                    fh.write(header.tobytes())
++                    if len(c_loc):
++                        fh.write(c_loc.tobytes())
++                    if len(h_loc):
++                        fh.write(h_loc.tobytes())
++                    if et_loc is not None and len(et_loc):
++                        fh.write(et_loc.tobytes())
++            del df, c_all, h_all, h_et_all
++    finally:
++        for fh in handles:
++            fh.close()
++    del flat_bucket, flat_bpos
++
++    # Assemble single contiguous sorted stream in memmaps
++    c_off_arr = np.zeros(n_feeds + 1, dtype=np.int64)
++    h_off_arr = np.zeros(n_feeds + 1, dtype=np.int64)
++    c_bin_path = scratch / "corpus_c.bin"
++    h_bin_path = scratch / "corpus_h.bin"
++    et_bin_path = scratch / "corpus_et.bin"
++
++    fc_out = c_bin_path.open("wb")
++    fh_out = h_bin_path.open("wb")
++    fet_out = et_bin_path.open("wb") if with_event_types else None
++    total_c = 0
++    total_h = 0
++    try:
++        for b, bp in enumerate(bucket_paths):
++            b_size = int(bucket_bounds[b + 1] - bucket_bounds[b])
++            b_c: list[np.ndarray | None] = [None] * b_size
++            b_h: list[np.ndarray | None] = [None] * b_size
++            b_et: list[np.ndarray | None] = [None] * b_size
++            raw = bp.read_bytes()
++            mv = memoryview(raw)
++            cursor = 0
++            while cursor < len(mv):
++                bpos, nc, nh = np.frombuffer(mv[cursor:cursor + 12], dtype=np.int32)
++                cursor += 12
++                nc_i, nh_i, bp_i = int(nc), int(nh), int(bpos)
++                if nc_i:
++                    b_c[bp_i] = np.frombuffer(mv[cursor:cursor + 4 * nc_i], dtype=np.int32).copy()
++                    cursor += 4 * nc_i
++                else:
++                    b_c[bp_i] = np.empty(0, dtype=np.int32)
++                if nh_i:
++                    b_h[bp_i] = np.frombuffer(mv[cursor:cursor + 4 * nh_i], dtype=np.int32).copy()
++                    cursor += 4 * nh_i
++                else:
++                    b_h[bp_i] = np.empty(0, dtype=np.int32)
++                if with_event_types:
++                    if nh_i:
++                        b_et[bp_i] = np.frombuffer(mv[cursor:cursor + nh_i], dtype=np.int8).copy()
++                        cursor += nh_i
++                    else:
++                        b_et[bp_i] = np.empty(0, dtype=np.int8)
++
++            base_f = int(bucket_bounds[b])
++            for k in range(b_size):
++                ca = b_c[k]
++                ha = b_h[k]
++                assert ca is not None and ha is not None
++                if len(ca):
++                    fc_out.write(ca.tobytes())
++                if len(ha):
++                    fh_out.write(ha.tobytes())
++                if fet_out is not None:
++                    eta = b_et[k]
++                    assert eta is not None
++                    if len(eta):
++                        fet_out.write(eta.tobytes())
++                total_c += len(ca)
++                total_h += len(ha)
++                c_off_arr[base_f + k + 1] = total_c
++                h_off_arr[base_f + k + 1] = total_h
++            del raw, mv, b_c, b_h, b_et
++            bp.unlink(missing_ok=True)
++            gc.collect()
++    finally:
++        fc_out.close()
++        fh_out.close()
++        if fet_out is not None:
++            fet_out.close()
++
++    c_mem = np.memmap(c_bin_path, dtype=np.int32, mode="r", shape=(total_c,)) if total_c else np.empty(0, np.int32)
++    h_mem = np.memmap(h_bin_path, dtype=np.int32, mode="r", shape=(total_h,)) if total_h else np.empty(0, np.int32)
++    et_mem = (
++        (np.memmap(et_bin_path, dtype=np.int8, mode="r", shape=(total_h,)) if total_h else np.empty(0, np.int8))
++        if with_event_types else None
++    )
++    return ts_sorted, c_off_arr, h_off_arr, c_mem, h_mem, et_mem, ts_min, ts_max
++
++
++def build_lag_asof_design(
++    corpus_shards: str | Path | Sequence[str | Path],
++    out_dir: str | Path,
++    query_shards: str | Path | Sequence[str | Path] | None = None,
++    lags: Sequence[int] = DEFAULT_LAGS,
++    window_days: int = DEFAULT_WINDOW_DAYS,
++    with_event_types: bool = False,
++    lag_inf_days: float = LAG_INF_DAYS,
++    scratch_dir: str | Path | None = None,
++) -> LagAsofDesignSummary:
++    """Compute strictly causal 4-day ``as-of`` popularity tables for ``L in lags`` plus ``L = inf``.
++
++    For every query feed at ``feed_ts`` and lag ``L`` days, only corpus impressions and
++    history events satisfying ``feed_ts - (L + window_days) * 86400 <= ts < feed_ts - L * 86400``
++    are counted. Outputs per-candidate ``imp_cnt_L{L}.npy``, ``hist_cnt_L{L}.npy``,
++    ``missing_L{L}.npy`` (plus optional ``hist_et1..4_cnt_L{L}.npy``), per-feed
++    ``feed_lag_design.parquet``, ``feed_lag_cond.npy`` (``[n_feeds, len(lags) + 1, 3]``),
++    and ``manifest.json``.
++    """
++    lags_tuple = tuple(int(x) for x in lags)
++    if not lags_tuple or any(x <= 0 for x in lags_tuple):
++        raise ValueError(f"lags must be positive integers, got {lags_tuple}")
++    if window_days <= 0:
++        raise ValueError(f"window_days must be > 0, got {window_days}")
++
++    out_path = Path(out_dir)
++    out_path.mkdir(parents=True, exist_ok=True)
++    corpus_list = resolve_shards(corpus_shards)
++    query_list = resolve_shards(query_shards) if query_shards is not None else corpus_list
++
++    q_feed_id, q_ts, q_m, q_off, q_cand_local, vocab = _load_query_stream(query_list)
++    n_q_feeds = len(q_feed_id)
++    n_q_cand = len(q_cand_local)
++    v_size = len(vocab)
++
++    tmp_ctx = tempfile.TemporaryDirectory(prefix="lag_asof_", dir=str(scratch_dir) if scratch_dir else None)
++    try:
++        scratch = Path(tmp_ctx.name)
++        c_ts, c_c_off, c_h_off, c_items, h_items, h_ets, ts_min, ts_max = _build_sorted_corpus_memmap(
++            corpus_list, vocab, scratch, with_event_types=with_event_types
++        )
++        n_c_feeds = len(c_ts)
++        n_lags = len(lags_tuple)
++        width_sec = window_days * SECONDS_PER_DAY
++
++        # Output buffers (memmap for candidate-level arrays so RSS stays low)
++        imp_out: list[np.ndarray] = []
++        hist_out: list[np.ndarray] = []
++        miss_out: list[np.ndarray] = []
++        et_out: list[dict[int, np.ndarray]] = []
++        for lag in lags_tuple:
++            lag_dir = out_path / f"lag_{lag}"
++            lag_dir.mkdir(parents=True, exist_ok=True)
++            if n_q_cand > 0:
++                imp_out.append(np.lib.format.open_memmap(lag_dir / f"imp_cnt_L{lag}.npy", mode="w+", dtype=np.float32, shape=(n_q_cand,)))
++                hist_out.append(np.lib.format.open_memmap(lag_dir / f"hist_cnt_L{lag}.npy", mode="w+", dtype=np.float32, shape=(n_q_cand,)))
++                miss_out.append(np.lib.format.open_memmap(lag_dir / f"missing_L{lag}.npy", mode="w+", dtype=np.uint8, shape=(n_q_cand,)))
++                if with_event_types:
++                    et_out.append({
++                        et: np.lib.format.open_memmap(lag_dir / f"hist_et{et}_cnt_L{lag}.npy", mode="w+", dtype=np.float32, shape=(n_q_cand,))
++                        for et in (1, 2, 3, 4)
++                    })
++                else:
++                    et_out.append({})
++            else:
++                imp_e = np.empty(0, dtype=np.float32)
++                miss_e = np.empty(0, dtype=np.uint8)
++                np.save(lag_dir / f"imp_cnt_L{lag}.npy", imp_e)
++                np.save(lag_dir / f"hist_cnt_L{lag}.npy", imp_e)
++                np.save(lag_dir / f"missing_L{lag}.npy", miss_e)
++                imp_out.append(imp_e)
++                hist_out.append(imp_e)
++                miss_out.append(miss_e)
++                if with_event_types:
++                    et_d = {}
++                    for et in (1, 2, 3, 4):
++                        np.save(lag_dir / f"hist_et{et}_cnt_L{lag}.npy", imp_e)
++                        et_d[et] = imp_e
++                    et_out.append(et_d)
++                else:
++                    et_out.append({})
++
++        win_imp = [np.zeros(v_size, dtype=np.int32) for _ in range(n_lags)]
++        win_hist = [np.zeros(v_size, dtype=np.int32) for _ in range(n_lags)]
++        win_et = [
++            {et: np.zeros(v_size, dtype=np.int32) for et in (1, 2, 3, 4)} if with_event_types else None
++            for _ in range(n_lags)
++        ]
++        left = [0] * n_lags
++        right = [0] * n_lags
++
++        feed_win_cov = np.zeros((n_q_feeds, n_lags), dtype=np.float32)
++        feed_cand_cov = np.zeros((n_q_feeds, n_lags), dtype=np.float32)
++        feed_is_inf = np.ones((n_q_feeds, n_lags), dtype=np.float32)
++
++        for q_i in range(n_q_feeds):
++            ts_q = int(q_ts[q_i])
++            sz = int(q_m[q_i])
++            s0 = int(q_off[q_i])
++            q_loc = q_cand_local[s0:s0 + sz]
++
++            for m_idx, lag in enumerate(lags_tuple):
++                hi_ts = ts_q - lag * SECONDS_PER_DAY
++                lo_ts = hi_ts - width_sec
++
++                if n_c_feeds > 0:
++                    if left[m_idx] == right[m_idx] and right[m_idx] < n_c_feeds and c_ts[right[m_idx]] < lo_ts:
++                        jump = int(np.searchsorted(c_ts, lo_ts, side="left"))
++                        left[m_idx] = jump
++                        right[m_idx] = jump
++
++                    r = right[m_idx]
++                    while r < n_c_feeds and c_ts[r] < hi_ts:
++                        _apply_window_delta(
++                            win_imp[m_idx],
++                            win_hist[m_idx],
++                            c_items[c_c_off[r]:c_c_off[r + 1]],
++                            h_items[c_h_off[r]:c_h_off[r + 1]],
++                            +1,
++                            buf_et=win_et[m_idx],
++                            h_ets=h_ets[c_h_off[r]:c_h_off[r + 1]] if h_ets is not None else None,
++                        )
++                        r += 1
++                    right[m_idx] = r
++
++                    l_ptr = left[m_idx]
++                    while l_ptr < r and c_ts[l_ptr] < lo_ts:
++                        _apply_window_delta(
++                            win_imp[m_idx],
++                            win_hist[m_idx],
++                            c_items[c_c_off[l_ptr]:c_c_off[l_ptr + 1]],
++                            h_items[c_h_off[l_ptr]:c_h_off[l_ptr + 1]],
++                            -1,
++                            buf_et=win_et[m_idx],
++                            h_ets=h_ets[c_h_off[l_ptr]:c_h_off[l_ptr + 1]] if h_ets is not None else None,
++                        )
++                        l_ptr += 1
++                    left[m_idx] = l_ptr
++
++                wcov = _compute_window_cov(ts_q, lag, window_days, ts_min, ts_max) if n_c_feeds > 0 else 0.0
++                is_inf_flag = 1.0 if wcov <= 0.0 else 0.0
++                feed_win_cov[q_i, m_idx] = wcov
++                feed_is_inf[q_i, m_idx] = is_inf_flag
++
++                if sz == 0:
++                    continue
++                if wcov <= 0.0:
++                    imp_out[m_idx][s0:s0 + sz] = 0.0
++                    hist_out[m_idx][s0:s0 + sz] = 0.0
++                    miss_out[m_idx][s0:s0 + sz] = 1
++                    if with_event_types:
++                        for et in (1, 2, 3, 4):
++                            et_out[m_idx][et][s0:s0 + sz] = 0.0
++                    feed_cand_cov[q_i, m_idx] = 0.0
++                else:
++                    imp_vals = win_imp[m_idx][q_loc].astype(np.float32)
++                    hist_vals = win_hist[m_idx][q_loc].astype(np.float32)
++                    missing = (imp_vals <= 0.0) & (hist_vals <= 0.0)
++                    imp_out[m_idx][s0:s0 + sz] = imp_vals
++                    hist_out[m_idx][s0:s0 + sz] = hist_vals
++                    miss_out[m_idx][s0:s0 + sz] = missing.astype(np.uint8)
++                    if with_event_types and win_et[m_idx] is not None:
++                        for et in (1, 2, 3, 4):
++                            et_out[m_idx][et][s0:s0 + sz] = win_et[m_idx][et][q_loc].astype(np.float32)
++                    feed_cand_cov[q_i, m_idx] = float((~missing).mean())
++
++        for arr in (*imp_out, *hist_out, *miss_out):
++            if isinstance(arr, np.memmap):
++                arr.flush()
++        for d in et_out:
++            for arr in d.values():
++                if isinstance(arr, np.memmap):
++                    arr.flush()
++
++        # Drop memmap references to temp and output files before cleanup
++        del imp_out, hist_out, miss_out, et_out, c_items, h_items, h_ets
++        gc.collect()
++    finally:
++        tmp_ctx.cleanup()
++
++    # Build per-feed table and encoded [n_feeds, len(lags)+1, 3] LagCond features (last slot = L=inf)
++    feed_cols: dict[str, np.ndarray] = {
++        "feed_id": q_feed_id,
++        "timestamp": q_ts,
++        "M": q_m,
++        "cand_off": q_off,
++    }
++    lag_cond_slices = []
++    for m_idx, lag in enumerate(lags_tuple):
++        feed_cols[f"lag{lag}_window_cov"] = feed_win_cov[:, m_idx]
++        feed_cols[f"lag{lag}_cand_cov"] = feed_cand_cov[:, m_idx]
++        feed_cols[f"lag{lag}_is_inf"] = feed_is_inf[:, m_idx]
++        lag_cond_slices.append(
++            encode_lag_cond_numpy(
++                np.full(n_q_feeds, float(lag), dtype=np.float32),
++                feed_is_inf[:, m_idx],
++                feed_win_cov[:, m_idx],
++                lag_inf_days=lag_inf_days,
++            )
++        )
++    # Append L = inf slot: [log1p(lag_inf_days), is_inf=1.0, valid_cov=0.0]
++    lag_cond_slices.append(
++        encode_lag_cond_numpy(
++            np.full(n_q_feeds, np.inf, dtype=np.float32),
++            np.ones(n_q_feeds, dtype=np.float32),
++            np.zeros(n_q_feeds, dtype=np.float32),
++            lag_inf_days=lag_inf_days,
++        )
++    )
++    feed_lag_cond = np.stack(lag_cond_slices, axis=1) if n_q_feeds > 0 else np.zeros((0, len(lags_tuple) + 1, 3), dtype=np.float32)
++
++    feed_table_path = out_path / "feed_lag_design.parquet"
++    pl.DataFrame(feed_cols).write_parquet(feed_table_path)
++    feed_lag_cond_path = out_path / "feed_lag_cond.npy"
++    np.save(feed_lag_cond_path, feed_lag_cond)
++
++    manifest = {
++        "lags": list(lags_tuple),
++        "window_days": window_days,
++        "lag_inf_days": float(lag_inf_days),
++        "strictly_causal": True,
++        "window_rule": "feed_ts - (L + window_days) * 86400 <= ts < feed_ts - L * 86400",
++        "corpus_ts_min": ts_min,
++        "corpus_ts_max": ts_max,
++        "n_corpus_feeds": n_c_feeds,
++        "n_query_feeds": n_q_feeds,
++        "n_query_candidates": n_q_cand,
++        "n_unique_query_items": v_size,
++        "with_event_types": with_event_types,
++        "lag_cond_shape": list(feed_lag_cond.shape),
++        "lag_cond_columns": ["log1p(L)", "is_inf", "valid_cov"],
++    }
++    manifest_path = out_path / "manifest.json"
++    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
++
++    return LagAsofDesignSummary(
++        out_dir=out_path,
++        lags=lags_tuple,
++        window_days=window_days,
++        lag_inf_days=lag_inf_days,
++        corpus_ts_min=ts_min,
++        corpus_ts_max=ts_max,
++        n_corpus_feeds=n_c_feeds,
++        n_query_feeds=n_q_feeds,
++        n_query_candidates=n_q_cand,
++        n_unique_query_items=v_size,
++        with_event_types=with_event_types,
++        feed_table_path=feed_table_path,
++        feed_lag_cond_path=feed_lag_cond_path,
++        manifest_path=manifest_path,
++    )
++
++
++def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
++    parser = argparse.ArgumentParser(description="Build strictly causal 4d as-of lag popularity tables from shards.")
++    parser.add_argument("--corpus-shards", required=True, help="Directory, glob, or parquet path of corpus shards")
++    parser.add_argument("--query-shards", default="", help="Optional query shards (defaults to corpus shards)")
++    parser.add_argument("--out-dir", required=True, help="Output directory for lag tables and manifest")
++    parser.add_argument("--lags", default="1,5,9,12", help="Comma-separated lag offsets in days (default: 1,5,9,12)")
++    parser.add_argument("--window-days", type=int, default=DEFAULT_WINDOW_DAYS, help="Window width in days (default: 4)")
++    parser.add_argument("--with-event-types", action="store_true", help="Also emit hist_et1..4 counts")
++    parser.add_argument("--scratch-dir", default="", help="Optional scratch directory for temporary memmaps")
++    return parser.parse_args(argv)
++
++
++def main(argv: Sequence[str] | None = None) -> None:
++    args = _parse_args(argv)
++    lags = tuple(int(x.strip()) for x in args.lags.split(",") if x.strip())
++    summary = build_lag_asof_design(
++        corpus_shards=args.corpus_shards,
++        out_dir=args.out_dir,
++        query_shards=args.query_shards or None,
++        lags=lags,
++        window_days=args.window_days,
++        with_event_types=args.with_event_types,
++        scratch_dir=args.scratch_dir or None,
++    )
++    print(json.dumps({
++        "out_dir": str(summary.out_dir),
++        "lags": list(summary.lags),
++        "window_days": summary.window_days,
++        "n_corpus_feeds": summary.n_corpus_feeds,
++        "n_query_feeds": summary.n_query_feeds,
++        "n_query_candidates": summary.n_query_candidates,
++        "manifest": str(summary.manifest_path),
++    }, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/avito_ranker/model/__init__.py b/avito_ranker/model/__init__.py
+index 7ae78ad..5f37ed6 100644
+--- a/avito_ranker/model/__init__.py
++++ b/avito_ranker/model/__init__.py
+@@ -6,22 +6,39 @@
+     model = load_ranker("member.pt", device="cuda")     # a trained one
+ """
+ from avito_ranker.model.batch import Batch
+-from avito_ranker.model.checkpoint import Checkpoint, build_ranker, load_ranker, read_checkpoint, save_checkpoint
++from avito_ranker.model.checkpoint import (
++    Checkpoint,
++    build_ranker,
++    load_ranker,
++    read_checkpoint,
++    save_checkpoint,
++)
+ from avito_ranker.model.config import RankerConfig, load_recipe
+-from avito_ranker.model.dense import dense_features, dense_statistics
++from avito_ranker.model.dense import (
++    LAG_FEATURE_DIM,
++    LAG_INF_DAYS,
++    LagCondFiLM,
++    dense_features,
++    dense_statistics,
++    encode_lag_features,
++)
+ from avito_ranker.model.inputs import InputColumn, InputView
+ from avito_ranker.model.ranker import Ranker
+ 
+ __all__ = [
++    "LAG_FEATURE_DIM",
++    "LAG_INF_DAYS",
+     "Batch",
+     "Checkpoint",
+     "InputColumn",
+     "InputView",
++    "LagCondFiLM",
+     "Ranker",
+     "RankerConfig",
+     "build_ranker",
+     "dense_features",
+     "dense_statistics",
++    "encode_lag_features",
+     "load_ranker",
+     "load_recipe",
+     "read_checkpoint",
+diff --git a/avito_ranker/model/batch.py b/avito_ranker/model/batch.py
+index c659f2c..a74c413 100644
+--- a/avito_ranker/model/batch.py
++++ b/avito_ranker/model/batch.py
+@@ -51,6 +51,9 @@ class Batch:
+     position: Tensor | None = None   # [B, M]     position in the production order (train only)
+     domain_mix: Tensor | None = None       # [B, 3]  weights of the three traffic domains (train only)
+     finetune_extras: Tensor | None = None  # [B, M, n_extras] inputs of the fine-tune branch (val and test)
++    history_item_id: Tensor | None = None  # [B, K]  item ids of the history events (for UniqueFunnelRetrieval)
++    candidate_covis: Tensor | None = None  # [B, M]  optional explicit co-visitation input per candidate
++    lag_features: Tensor | None = None     # [B, 3] or [B, M, 3]: [log1p(L), is_inf, valid_cov] (LagCond)
+ 
+     @property
+     def device(self) -> torch.device:
+diff --git a/avito_ranker/model/blocks.py b/avito_ranker/model/blocks.py
+index 5b41a72..8bf76d8 100644
+--- a/avito_ranker/model/blocks.py
++++ b/avito_ranker/model/blocks.py
+@@ -98,9 +98,10 @@ class GatedAttention(nn.Module):
+     def forward(self, x: Tensor, context: Tensor, context_mask: Tensor, bias: Tensor | None = None) -> Tensor:
+         """Attend from ``x`` [B, N, D] to ``context`` [B, K, D].
+ 
+-        ``context_mask`` [B, K] is True on real keys. ``bias`` [B, N, K] is the
+-        prior added to the logits; it is used only by blocks built with
+-        ``similarity_bias``.
++        ``context_mask`` [B, K] is True on real keys. ``bias`` is either
++        ``[B, N, K]`` (scaled by ``similarity_scale`` when built with
++        ``similarity_bias=True``) or an explicit additive logit bias
++        (``[B, N, K]`` or ``[B, n_heads, N, K]``).
+         """
+         B, N, D = x.shape
+         K = context.shape[1]
+@@ -111,6 +112,9 @@ class GatedAttention(nn.Module):
+         if bias is not None and hasattr(self, "similarity_scale"):
+             attention_mask = bias[:, None] * self.similarity_scale[None, :, None, None]
+             attention_mask = attention_mask.masked_fill(~context_mask[:, None, None, :], float("-inf")).to(q.dtype)
++        elif bias is not None:
++            attention_mask = bias[:, None] if bias.ndim == 3 else bias
++            attention_mask = attention_mask.masked_fill(~context_mask[:, None, None, :], float("-inf")).to(q.dtype)
+         else:
+             attention_mask = context_mask[:, None, None, :]
+         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask,
+@@ -224,3 +228,449 @@ class HistoryRetrieval(nn.Module):
+         value = self.value_norm(value)
+         summary = (weight[..., 1:, None].to(value.dtype) * value).sum(2)
+         return self.output(summary)
++
++
++class UniqueFunnelRetrieval(nn.Module):
++    """Parallel retrieval over the top-``n_slots`` distinct ``history__item_id`` items with funnel aggregation.
++
++    Keeps the original ``HistoryRetrieval`` untouched and runs in parallel as a
++    zero-init residual branch. Each distinct ``history__item_id`` is represented
++    at its newest occurrence with an embedding, while funnel statistics
++    (``event_type 1..10`` bitmask, ``event_source`` bitmask, occurrence count,
++    ``first_hpos`` newest index, ``last_hpos`` oldest index) are aggregated across
++    all valid occurrences of that item in the history.
++    """
++
++    KEY_DIM = 64
++    N_RECENCY_BUCKETS = 9
++    N_FUNNEL_FEATURES = N_EVENT_TYPES + N_EVENT_SOURCES + 3
++
++    def __init__(self, d: int, n_slots: int = 16, dropout: float = 0.1):
++        super().__init__()
++        self.n_slots = n_slots
++        self.key = nn.Linear(EMBEDDING_DIM, self.KEY_DIM, bias=False)
++        self.similarity_scale = nn.Parameter(torch.tensor(4.0))
++        self.funnel_bias = nn.Linear(self.N_FUNNEL_FEATURES, 1)
++        nn.init.zeros_(self.funnel_bias.weight)
++        nn.init.zeros_(self.funnel_bias.bias)
++        self.sink = nn.Parameter(torch.zeros(1))
++        self.funnel_in = nn.Linear(self.N_FUNNEL_FEATURES, 128)
++        self.funnel_out = nn.Linear(128, d, bias=False)
++        self.first_recency = nn.Embedding(self.N_RECENCY_BUCKETS, d)
++        self.last_recency = nn.Embedding(self.N_RECENCY_BUCKETS, d)
++        self.difference_in = nn.Linear(self.KEY_DIM, 128)
++        self.difference_out = nn.Linear(128, d, bias=False)
++        self.dropout = nn.Dropout(dropout)
++        self.value_norm = nn.LayerNorm(d)
++        self.output = nn.Linear(d, d)
++        nn.init.zeros_(self.output.weight)
++        nn.init.zeros_(self.output.bias)
++
++    @staticmethod
++    @torch.no_grad()
++    def aggregate_unique_history(
++        history_mask: Tensor,
++        history_has_embedding: Tensor,
++        history_item_id: Tensor,
++        event_type: Tensor,
++        event_source: Tensor,
++    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
++        """Deduplicate history by ``history_item_id`` and compute per-item funnel aggregates.
++
++        Returns ``(is_rep, funnel_features, first_hpos, last_hpos)`` where
++        ``is_rep`` [B, K] marks the newest valid-embedding slot of each distinct
++        item, ``first_hpos`` [B, K] is the newest index (min hpos), and
++        ``last_hpos`` [B, K] is the oldest index (max hpos).
++        """
++        B, K = history_mask.shape
++        device = history_mask.device
++        valid_event = history_mask
++        valid_emb = history_has_embedding & valid_event
++        same_item = (
++            (history_item_id[:, :, None] == history_item_id[:, None, :])
++            & valid_event[:, :, None]
++            & valid_event[:, None, :]
++        )
++        newer = torch.ones(K, K, dtype=torch.bool, device=device).tril(-1)
++        is_rep = valid_emb & ~(same_item & valid_emb[:, None, :] & newer).any(-1)
++
++        et_safe = torch.where(valid_event, event_type.clamp(0, N_EVENT_TYPES), 0)
++        et_oh = F.one_hot(et_safe, N_EVENT_TYPES + 1)[..., 1:].float() * valid_event[..., None]
++        es_safe = torch.where(valid_event, event_source.clamp(0, N_EVENT_SOURCES - 1), 0)
++        es_oh = F.one_hot(es_safe, N_EVENT_SOURCES).float() * valid_event[..., None]
++
++        same_f = same_item.float()
++        et_bitmask = (torch.bmm(same_f, et_oh) > 0).float()
++        es_bitmask = (torch.bmm(same_f, es_oh) > 0).float()
++        count = same_item.sum(-1).float()
++
++        hpos = torch.arange(K, device=device)[None, None, :].expand(B, K, K)
++        first_hpos = hpos.masked_fill(~same_item, K).min(-1).values.clamp_max(max(K - 1, 0))
++        last_hpos = hpos.masked_fill(~same_item, -1).max(-1).values.clamp_min(0)
++        funnel_features = torch.cat(
++            [
++                et_bitmask,
++                es_bitmask,
++                torch.log1p(count)[..., None],
++                torch.log1p(first_hpos.float())[..., None],
++                torch.log1p(last_hpos.float())[..., None],
++            ],
++            dim=-1,
++        )
++        return is_rep, funnel_features, first_hpos, last_hpos
++
++    def forward(
++        self,
++        candidate: Tensor,
++        history: Tensor,
++        history_mask: Tensor,
++        history_has_embedding: Tensor,
++        history_item_id: Tensor,
++        event_type: Tensor,
++        event_source: Tensor,
++        cosine: Tensor,
++        candidate_no_embedding: Tensor,
++    ) -> Tensor:
++        """Return zero-init residual retrieval summary ``[B, M, d]`` over unique history items."""
++        B, M, _ = candidate.shape
++        K = history.shape[1]
++        if K == 0:
++            return candidate.new_zeros(B, M, self.output.out_features)
++
++        is_rep, funnel_table, first_table, last_table = self.aggregate_unique_history(
++            history_mask, history_has_embedding, history_item_id, event_type, event_source
++        )
++        n_slots = min(self.n_slots, K)
++        top, slot = cosine.float().masked_fill(~is_rep[:, None, :], -2.0).topk(n_slots, -1)
++        valid = (top > -1.5) & ~candidate_no_embedding[..., None]
++
++        candidate_key = self.key(candidate)
++        history_key = self.key(history)
++        flat = (slot + (torch.arange(B, device=candidate.device) * K)[:, None, None]).reshape(-1)
++        neighbour_key = history_key.reshape(B * K, -1)[flat].view(B, M, n_slots, -1)
++        difference = (candidate_key[:, :, None, :] - neighbour_key) * valid[..., None]
++        funnel_feat = funnel_table.reshape(B * K, -1)[flat].view(B, M, n_slots, -1) * valid[..., None]
++        first_hpos = first_table.reshape(-1)[flat].view(B, M, n_slots)
++        last_hpos = last_table.reshape(-1)[flat].view(B, M, n_slots)
++        first_bucket = torch.floor(torch.log2(1.0 + first_hpos.float())).long().clamp(0, self.N_RECENCY_BUCKETS - 1)
++        last_bucket = torch.floor(torch.log2(1.0 + last_hpos.float())).long().clamp(0, self.N_RECENCY_BUCKETS - 1)
++
++        with full_precision(candidate):
++            logit = (
++                -(difference.float() ** 2).sum(-1)
++                + self.similarity_scale * top
++                + self.funnel_bias(funnel_feat.float()).squeeze(-1)
++            )
++            logit = logit.masked_fill(~valid, float("-inf"))
++            logit = torch.cat([self.sink.expand(B, M, 1), logit], -1)
++            weight = torch.softmax(logit, -1)
++
++        value = (
++            self.funnel_out(self.dropout(F.relu(self.funnel_in(funnel_feat.to(difference.dtype)))))
++            + self.first_recency(first_bucket)
++            + self.last_recency(last_bucket)
++            + self.difference_out(self.dropout(F.relu(self.difference_in(difference))))
++        )
++        value = self.value_norm(value)
++        summary = (weight[..., 1:, None].to(value.dtype) * value).sum(2)
++        return self.output(summary)
++
++
++N_PEER_EDGE_FEATURES = 9  # cos_cc, same_cat, df1..df5, dcovis, 1(cos > 0.9)
++
++
++def _hash_feature_vector(x: Tensor, offset: float) -> Tensor:
++    """Deterministic permutation-exact fp64 summary of the last axis of ``x``."""
++    d = x.shape[-1]
++    if d == 0:
++        return torch.zeros(x.shape[:-1], dtype=torch.float64, device=x.device)
++    idx = torch.arange(d, device=x.device, dtype=torch.float64) + 1.0
++    proj = torch.sin(idx * 12.9898 + offset) * 0.7 + torch.cos(idx * 78.233 + offset) * 0.3
++    proj = proj / (d ** 0.5)
++    clean = torch.nan_to_num(x.double(), nan=0.0, posinf=0.0, neginf=0.0)
++    compressed = clean / (1.0 + clean.abs())
++    return torch.einsum("...d,d->...", compressed, proj)
++
++
++@torch.no_grad()
++def candidate_tie_key(
++    candidate_unit: Tensor,
++    candidate_no_embedding: Tensor,
++    candidate_category: Tensor,
++    candidate_numeric: Tensor,
++    inputs: Tensor | None = None,
++    finetune_extras: Tensor | None = None,
++) -> Tensor:
++    """Deterministic permutation-invariant fp64 tie-breaker ``[B, M]`` in ``[0, 1)``.
++
++    Distinct candidates receive rank steps of at least ``1 / M``, ensuring total
++    order invariance under candidate permutations while leaving true clones equal.
++    """
++    raw = (
++        _hash_feature_vector(candidate_unit, 1.0)
++        + 1.3 * _hash_feature_vector(candidate_numeric, 2.0)
++        + 0.7 * torch.sin(candidate_category.double() * 1.6180339 + 0.5)
++        + 0.37 * candidate_no_embedding.double()
++    )
++    if inputs is not None:
++        raw = raw + 1.1 * _hash_feature_vector(inputs, 3.0)
++    if finetune_extras is not None:
++        raw = raw + 0.9 * _hash_feature_vector(finetune_extras, 4.0)
++    M = candidate_unit.shape[1]
++    below = (raw[:, None, :] < raw[:, :, None]).sum(-1).double()
++    return below / max(M, 1)
++
++
++def _peer_edge_features(
++    cos_cc: Tensor,
++    same_cat: Tensor,
++    num_i: Tensor,
++    num_j: Tensor,
++    covis_i: Tensor,
++    covis_j: Tensor,
++    valid_pair: Tensor,
++    has_emb_pair: Tensor,
++) -> Tensor:
++    """Build the 9 pairwise edge features ``[..., 9]`` masked by ``valid_pair``."""
++    cos_clean = torch.where(has_emb_pair, cos_cc.float().clamp(-1.0, 1.0), 0.0)
++    df = torch.nan_to_num(num_i.float() - num_j.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-1e4, 1e4)
++    dcovis = torch.nan_to_num(covis_i.float() - covis_j.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-1e4, 1e4)
++    high_cos = ((cos_clean > 0.9) & has_emb_pair).float()
++    feats = torch.cat(
++        [
++            cos_clean[..., None],
++            same_cat.float()[..., None],
++            df,
++            dcovis[..., None],
++            high_cos[..., None],
++        ],
++        dim=-1,
++    )
++    return feats * valid_pair[..., None]
++
++
++class CandidatePeerRetrieval(nn.Module):
++    """PeerSlate candidate-to-candidate retrieval over ``top-12 cos + top-4 samecat/f1``.
++
++    For each real candidate ``i``, selects strictly distinct real peers ``j != i``
++    (never self, never padded slots, never duplicates; at most ``12 + 4 = 16``),
++    computes pairwise edge features plus ``diff_ij = W_peer(h_i) - W_peer(h_j)``,
++    aggregates with a softmax + sink logit, and projects through a strict
++    zero-init Linear layer.
++    """
++
++    KEY_DIM = 64
++    N_COS_SLOTS = 12
++    N_CAT_SLOTS = 4
++
++    def __init__(
++        self,
++        d: int,
++        n_cos_slots: int = N_COS_SLOTS,
++        n_cat_slots: int = N_CAT_SLOTS,
++        key_dim: int = KEY_DIM,
++        dropout: float = 0.1,
++    ):
++        super().__init__()
++        self.n_cos_slots = n_cos_slots
++        self.n_cat_slots = n_cat_slots
++        self.key_dim = key_dim
++        self.peer_proj = nn.Linear(d, key_dim, bias=False)
++        self.similarity_scale = nn.Parameter(torch.tensor(4.0))
++        self.edge_logit = nn.Linear(N_PEER_EDGE_FEATURES, 1)
++        nn.init.zeros_(self.edge_logit.weight)
++        nn.init.zeros_(self.edge_logit.bias)
++        self.sink = nn.Parameter(torch.zeros(1))
++        self.edge_in = nn.Linear(N_PEER_EDGE_FEATURES, 64)
++        self.edge_out = nn.Linear(64, d, bias=False)
++        self.difference_in = nn.Linear(key_dim, 128)
++        self.difference_out = nn.Linear(128, d, bias=False)
++        self.dropout = nn.Dropout(dropout)
++        self.value_norm = nn.LayerNorm(d)
++        self.output = nn.Linear(d, d)
++        nn.init.zeros_(self.output.weight)
++        nn.init.zeros_(self.output.bias)
++
++    @torch.no_grad()
++    def select_peers(
++        self,
++        candidate_unit: Tensor,
++        candidate_mask: Tensor,
++        candidate_no_embedding: Tensor,
++        candidate_category: Tensor,
++        candidate_numeric: Tensor,
++        tie_key: Tensor | None = None,
++    ) -> tuple[Tensor, Tensor, Tensor]:
++        """Select up to ``n_cos_slots + n_cat_slots`` distinct real peers ``j != i``.
++
++        Returns ``(peer_idx, peer_valid, cos_matrix)`` where ``peer_idx`` and
++        ``peer_valid`` have shape ``[B, M, P]`` (``P <= 16``) and ``cos_matrix``
++        has shape ``[B, M, M]``.
++        """
++        B, M, _ = candidate_unit.shape
++        device = candidate_unit.device
++        if M <= 1:
++            return (
++                torch.zeros(B, M, 0, dtype=torch.long, device=device),
++                torch.zeros(B, M, 0, dtype=torch.bool, device=device),
++                torch.zeros(B, M, M, dtype=torch.float32, device=device),
++            )
++
++        has_emb = candidate_mask & ~candidate_no_embedding
++        cu_clean = torch.where(has_emb[..., None], candidate_unit, 0.0)
++        cos_fp64 = torch.bmm(cu_clean.double(), cu_clean.double().transpose(1, 2))
++        cos_fp32 = cos_fp64.float()
++
++        if tie_key is None:
++            tie_key = candidate_tie_key(
++                candidate_unit, candidate_no_embedding, candidate_category, candidate_numeric
++            )
++
++        eye = torch.eye(M, dtype=torch.bool, device=device)[None]
++        n_cos = min(self.n_cos_slots, M - 1)
++        cos_eligible = has_emb[:, :, None] & has_emb[:, None, :] & ~eye
++        cos_scores = (cos_fp64 + 1e-11 * tie_key[:, None, :]).masked_fill(~cos_eligible, float("-inf"))
++        _, idx_cos = cos_scores.topk(n_cos, dim=-1)
++        valid_cos = cos_eligible.gather(2, idx_cos) & candidate_mask[:, :, None]
++
++        taken = torch.zeros(B, M, M, dtype=torch.bool, device=device).scatter(2, idx_cos, valid_cos)
++
++        n_cat = min(self.n_cat_slots, M - 1)
++        same_cat_eligible = (
++            (candidate_category[:, :, None] == candidate_category[:, None, :])
++            & candidate_mask[:, :, None]
++            & candidate_mask[:, None, :]
++            & ~eye
++            & ~taken
++        )
++        f1 = torch.nan_to_num(candidate_numeric[..., 0].double(), nan=0.0, posinf=0.0, neginf=0.0)
++        f1_scores = (
++            f1[:, None, :] + 1e-11 * f1.abs().clamp_min(1.0)[:, None, :] * tie_key[:, None, :]
++        ).masked_fill(~same_cat_eligible, float("-inf"))
++        _, idx_cat = f1_scores.topk(n_cat, dim=-1)
++        valid_cat = same_cat_eligible.gather(2, idx_cat) & candidate_mask[:, :, None]
++
++        peer_idx = torch.cat([idx_cos, idx_cat], dim=-1)
++        peer_valid = torch.cat([valid_cos, valid_cat], dim=-1)
++        peer_idx = torch.where(peer_valid, peer_idx, 0)
++        return peer_idx, peer_valid, cos_fp32
++
++    def forward(
++        self,
++        token: Tensor,
++        candidate_unit: Tensor,
++        candidate_mask: Tensor,
++        candidate_no_embedding: Tensor,
++        candidate_category: Tensor,
++        candidate_numeric: Tensor,
++        covis: Tensor | None = None,
++        tie_key: Tensor | None = None,
++    ) -> Tensor:
++        """Return zero-init PeerSlate residual ``[B, M, d]``."""
++        B, M, _ = token.shape
++        device = token.device
++        peer_idx, peer_valid, cos_mat = self.select_peers(
++            candidate_unit,
++            candidate_mask,
++            candidate_no_embedding,
++            candidate_category,
++            candidate_numeric,
++            tie_key=tie_key,
++        )
++        P = peer_idx.shape[-1]
++        if P == 0:
++            return token.new_zeros(B, M, self.output.out_features)
++
++        if covis is None:
++            covis = torch.zeros_like(candidate_numeric[..., 0])
++
++        flat = (peer_idx + (torch.arange(B, device=device) * M)[:, None, None]).reshape(-1)
++        cos_peer = cos_mat.gather(2, peer_idx)
++
++        h_peer = self.peer_proj(token)
++        h_peer_j = h_peer.reshape(B * M, -1)[flat].view(B, M, P, -1)
++        diff_ij = (h_peer[:, :, None, :] - h_peer_j) * peer_valid[..., None]
++
++        no_emb_j = candidate_no_embedding.reshape(-1)[flat].view(B, M, P)
++        cat_j = candidate_category.reshape(-1)[flat].view(B, M, P)
++        num_j = candidate_numeric.reshape(B * M, -1)[flat].view(B, M, P, 5)
++        covis_j = covis.reshape(-1)[flat].view(B, M, P)
++
++        has_emb_pair = (~candidate_no_embedding[:, :, None]) & (~no_emb_j) & peer_valid
++        same_cat = (candidate_category[:, :, None] == cat_j) & peer_valid
++        edge_feat = _peer_edge_features(
++            cos_peer,
++            same_cat,
++            candidate_numeric[:, :, None, :],
++            num_j,
++            covis[:, :, None],
++            covis_j,
++            peer_valid,
++            has_emb_pair,
++        )
++
++        with full_precision(token):
++            logit = (
++                -(diff_ij.float() ** 2).sum(-1)
++                + self.similarity_scale * cos_peer.float()
++                + self.edge_logit(edge_feat.float()).squeeze(-1)
++            )
++            logit = logit.masked_fill(~peer_valid, float("-inf"))
++            logit = torch.cat([self.sink.expand(B, M, 1), logit], -1)
++            weight = torch.softmax(logit, -1)
++
++        value = self.edge_out(self.dropout(F.gelu(self.edge_in(edge_feat.to(diff_ij.dtype))))) + self.difference_out(
++            self.dropout(F.relu(self.difference_in(diff_ij)))
++        )
++        value = self.value_norm(value)
++        summary = (weight[..., 1:, None].to(value.dtype) * value).sum(2)
++        return self.output(summary)
++
++
++class PeerEdgeBias(nn.Module):
++    """Zero-initialized 2D pairwise edge bias ``[n_blocks, B, n_heads, M, M]`` for ``set_blocks``."""
++
++    def __init__(self, n_blocks: int, n_heads: int, hidden_dim: int = 32):
++        super().__init__()
++        self.n_blocks = n_blocks
++        self.n_heads = n_heads
++        self.net = nn.Sequential(
++            nn.Linear(N_PEER_EDGE_FEATURES, hidden_dim),
++            nn.GELU(),
++            nn.Linear(hidden_dim, n_blocks * n_heads),
++        )
++        nn.init.zeros_(self.net[2].weight)
++        nn.init.zeros_(self.net[2].bias)
++
++    def forward(
++        self,
++        candidate_unit: Tensor,
++        candidate_mask: Tensor,
++        candidate_no_embedding: Tensor,
++        candidate_category: Tensor,
++        candidate_numeric: Tensor,
++        covis: Tensor | None = None,
++    ) -> Tensor:
++        """Compute per-block, per-head 2D candidate edge bias ``[n_blocks, B, n_heads, M, M]``."""
++        B, M, _ = candidate_unit.shape
++        if covis is None:
++            covis = torch.zeros_like(candidate_numeric[..., 0])
++
++        has_emb = candidate_mask & ~candidate_no_embedding
++        cu_clean = torch.where(has_emb[..., None], candidate_unit, 0.0)
++        cos_cc = torch.einsum("bmd,bnd->bmn", cu_clean.float(), cu_clean.float())
++        valid_pair = candidate_mask[:, :, None] & candidate_mask[:, None, :]
++        has_emb_pair = has_emb[:, :, None] & has_emb[:, None, :]
++        same_cat = (candidate_category[:, :, None] == candidate_category[:, None, :]) & valid_pair
++        edge_feat = _peer_edge_features(
++            cos_cc,
++            same_cat,
++            candidate_numeric[:, :, None, :],
++            candidate_numeric[:, None, :, :],
++            covis[:, :, None],
++            covis[:, None, :],
++            valid_pair,
++            has_emb_pair,
++        )
++        bias = self.net(edge_feat.to(candidate_unit.dtype))
++        return bias.view(B, M, M, self.n_blocks, self.n_heads).permute(3, 0, 4, 1, 2)
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 037be5b..b712001 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -38,6 +38,10 @@ class RankerConfig:
+     dropout: float = 0.1
+     retrieval_slots: int = 16
+     n_finetune_extras: int = 0
++    use_dual_stream_ret: bool = False
++    use_peerslate: bool = False
++    use_peerslate_edge_bias: bool = False
++    use_lag_cond: bool = False
+ 
+     @property
+     def n_dense(self) -> int:
+@@ -48,6 +52,10 @@ class RankerConfig:
+         """The same model with the fine-tune branch for ``n_extras`` inputs."""
+         return replace(self, n_finetune_extras=n_extras)
+ 
++    def with_lag_cond(self, enabled: bool = True) -> RankerConfig:
++        """The same model with the LagCond FiLM adapter enabled or disabled."""
++        return replace(self, use_lag_cond=enabled)
++
+     @classmethod
+     def from_dict(cls, table: dict) -> RankerConfig:
+         """Build a config from the ``model`` and ``view`` tables of a recipe or a checkpoint."""
+@@ -65,6 +73,14 @@ class RankerConfig:
+             "retrieval_slots": self.retrieval_slots,
+             "n_finetune_extras": self.n_finetune_extras,
+         }
++        if self.use_dual_stream_ret:
++            model["use_dual_stream_ret"] = True
++        if self.use_peerslate:
++            model["use_peerslate"] = True
++        if self.use_peerslate_edge_bias:
++            model["use_peerslate_edge_bias"] = True
++        if self.use_lag_cond:
++            model["use_lag_cond"] = True
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index d7b1f73..b8fcf8c 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -33,12 +33,75 @@ from typing import TYPE_CHECKING
+ 
+ import numpy as np
+ import torch
+-from torch import Tensor
++from torch import Tensor, nn
+ 
+ from avito_ranker.model.batch import Batch
+ from avito_ranker.model.config import N_COMPUTED_COLUMNS, N_EVENT_TYPES
+ from avito_ranker.model.inputs import InputView
+ 
++LAG_FEATURE_DIM = 3
++LAG_INF_DAYS = 30.0  # finite code for L = inf -> log1p(30.0)
++
++
++def encode_lag_features(lag_days: Tensor, is_inf: Tensor | None = None,
++                        valid_cov: Tensor | None = None) -> Tensor:
++    """Encode lag design inputs into finite ``[log1p(L), is_inf, valid_cov]`` float32 features.
++
++    Infinite or negative lags map to the finite code ``LAG_INF_DAYS`` with ``is_inf = 1.0``
++    and ``valid_cov = 0.0``.
++    """
++    days = lag_days.float()
++    inf_mask = (~torch.isfinite(days)) | (days < 0)
++    if is_inf is not None:
++        inf_mask = inf_mask | is_inf.bool()
++    clean_days = torch.where(inf_mask, torch.full_like(days, LAG_INF_DAYS), days.clamp_min(0.0))
++    log_lag = torch.log1p(clean_days)
++    is_inf_f = inf_mask.float()
++    if valid_cov is None:
++        cov_f = 1.0 - is_inf_f
++    else:
++        cov_f = torch.where(inf_mask, torch.zeros_like(days), torch.nan_to_num(valid_cov.float(), nan=0.0).clamp(0.0, 1.0))
++    return torch.stack([log_lag, is_inf_f, cov_f], dim=-1)
++
++
++class LagCondFiLM(nn.Module):
++    """Zero-initialised FiLM adapter conditioned on ``[log1p(L), is_inf, valid_cov]``.
++
++    Produces residual FiLM parameters ``(gamma_dense, beta_dense, gamma_hidden, beta_hidden)``
++    applied as ``x * (1 + gamma) + beta``. Zero initialisation of the output layer guarantees
++    exact identity with plain ``Ranker`` at step 0 while providing non-zero gradients immediately.
++    """
++
++    def __init__(self, n_dense: int, d_model: int, cond_dim: int = LAG_FEATURE_DIM, hidden_dim: int = 64):
++        super().__init__()
++        self.n_dense = n_dense
++        self.d_model = d_model
++        self.cond_dim = cond_dim
++        self.net = nn.Sequential(
++            nn.Linear(cond_dim, hidden_dim),
++            nn.GELU(),
++            nn.Linear(hidden_dim, 2 * n_dense + 2 * d_model),
++        )
++        nn.init.zeros_(self.net[2].weight)
++        nn.init.zeros_(self.net[2].bias)
++
++    def forward(self, lag_features: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
++        """Compute ``(gamma_dense, beta_dense, gamma_hidden, beta_hidden)`` from ``[B, 3]`` or ``[B, M, 3]``."""
++        if lag_features.ndim == 2:
++            cond = lag_features[:, None, :]
++        elif lag_features.ndim == 3:
++            cond = lag_features
++        else:
++            raise ValueError(
++                f"lag_features must have shape [B, {self.cond_dim}] or [B, M, {self.cond_dim}], "
++                f"got {tuple(lag_features.shape)}"
++            )
++        if cond.shape[-1] != self.cond_dim:
++            raise ValueError(f"expected lag_features last dim {self.cond_dim}, got {cond.shape[-1]}")
++        cond = torch.nan_to_num(cond.float(), nan=0.0, posinf=0.0, neginf=0.0)
++        out = self.net(cond)
++        return torch.split(out, [self.n_dense, self.n_dense, self.d_model, self.d_model], dim=-1)
++
+ if TYPE_CHECKING:  # the loader imports this package, so the import is for type checkers only
+     from avito_ranker.data.loader import SplitTensors
+ 
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index a775175..85f1464 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -35,7 +35,16 @@ import torch.nn.functional as F
+ from torch import Tensor
+ 
+ from avito_ranker.model.batch import Batch
+-from avito_ranker.model.blocks import HistoryRetrieval, TransformerBlock, full_precision, side_stream
++from avito_ranker.model.blocks import (
++    CandidatePeerRetrieval,
++    HistoryRetrieval,
++    PeerEdgeBias,
++    TransformerBlock,
++    UniqueFunnelRetrieval,
++    candidate_tie_key,
++    full_precision,
++    side_stream,
++)
+ from avito_ranker.model.config import (
+     EMBEDDING_DIM,
+     MAX_HISTORY,
+@@ -44,7 +53,7 @@ from avito_ranker.model.config import (
+     N_EVENT_TYPES,
+     RankerConfig,
+ )
+-from avito_ranker.model.dense import dense_features
++from avito_ranker.model.dense import LagCondFiLM, dense_features
+ 
+ PRODUCTION_ORDER, RANDOM_ORDER, VALIDATION_DAYS = 0, 1, 2  # rows of the domain embedding
+ 
+@@ -115,6 +124,29 @@ class Ranker(nn.Module):
+             nn.init.zeros_(self.finetune_mlp[2].weight)
+             nn.init.zeros_(self.finetune_mlp[2].bias)
+ 
++        input_files = [col.file for col in config.view.columns]
++        self._covis_col: int | None = input_files.index("seq_cv_invd20") if "seq_cv_invd20" in input_files else None
++
++        self.dual_retrieval = None
++        if config.use_dual_stream_ret:
++            with side_stream(101):
++                self.dual_retrieval = UniqueFunnelRetrieval(d, config.retrieval_slots, config.dropout)
++
++        self.peer_retrieval = None
++        if config.use_peerslate:
++            with side_stream(102):
++                self.peer_retrieval = CandidatePeerRetrieval(d, dropout=config.dropout)
++
++        self.set_edge_bias = None
++        if config.use_peerslate_edge_bias and config.n_blocks > 0:
++            with side_stream(103):
++                self.set_edge_bias = PeerEdgeBias(config.n_blocks, config.n_heads)
++
++        self.lag_cond = None
++        if config.use_lag_cond:
++            with side_stream(99):
++                self.lag_cond = LagCondFiLM(n_dense=n_dense, d_model=d)
++
+     def set_dense_scaling(self, mean: Tensor, std: Tensor) -> None:
+         """Store the mean and standard deviation used to standardise the dense block."""
+         self.dense_mean.copy_(mean)
+@@ -173,6 +205,13 @@ class Ranker(nn.Module):
+         if dense is None:
+             dense = self.dense_features(batch)
+         dense = ((dense - self.dense_mean) / self.dense_std).clamp(-6, 6)
++        gamma_hidden = beta_hidden = None
++        if self.lag_cond is not None:
++            if batch.lag_features is None:
++                raise ValueError("this model has LagCond enabled; attach lag_features ([B, 3] or [B, M, 3]) to the batch")
++            with full_precision(dense):
++                gamma_dense, beta_dense, gamma_hidden, beta_hidden = self.lag_cond(batch.lag_features)
++                dense = dense.float() * (1.0 + gamma_dense) + beta_dense
+         candidate, user = batch.candidate_unit, batch.user_unit
+ 
+         token = self.candidate_content(torch.cat([candidate, candidate * user[:, None, :]], -1))
+@@ -193,12 +232,58 @@ class Ranker(nn.Module):
+         token = token + self.retrieval(candidate, batch.history_unit, batch.history_has_embedding,
+                                        batch.history_event_type, batch.history_event_source, cosine,
+                                        batch.candidate_no_embedding)
++        if self.dual_retrieval is not None:
++            if batch.history_item_id is None:
++                raise ValueError("use_dual_stream_ret=True requires batch.history_item_id")
++            token = token + self.dual_retrieval(
++                candidate, batch.history_unit, batch.history_mask, batch.history_has_embedding,
++                batch.history_item_id, batch.history_event_type, batch.history_event_source,
++                cosine, batch.candidate_no_embedding,
++            )
++
++        covis = None
++        if self.peer_retrieval is not None or self.set_edge_bias is not None:
++            covis = batch.candidate_covis
++            if covis is None:
++                if self._covis_col is not None:
++                    covis = batch.inputs[..., self._covis_col]
++                else:
++                    covis = torch.zeros_like(batch.candidate_numeric[..., 0])
++
++        set_biases = None
++        if self.set_edge_bias is not None:
++            set_biases = self.set_edge_bias(
++                candidate, batch.candidate_mask, batch.candidate_no_embedding,
++                batch.candidate_category, batch.candidate_numeric, covis,
++            )
++
++        tie_key = None
++        if self.peer_retrieval is not None:
++            tie_key = candidate_tie_key(
++                candidate, batch.candidate_no_embedding, batch.candidate_category,
++                batch.candidate_numeric, batch.inputs, batch.finetune_extras,
++            )
++
+         # Attention prior of the cross blocks: cosine to the user (key 0) and to each history item.
+         prior = torch.cat([torch.einsum("bmd,bd->bm", candidate, user)[..., None], cosine], -1)
+-        for cross, among_candidates in zip(self.cross_blocks, self.set_blocks):
++        for block_idx, (cross, among_candidates) in enumerate(zip(self.cross_blocks, self.set_blocks)):
+             token = cross(token, context_mask, context, prior)
+-            token = among_candidates(token, batch.candidate_mask)
++            if block_idx == 0 and self.peer_retrieval is not None:
++                token = token + self.peer_retrieval(
++                    token, candidate, batch.candidate_mask, batch.candidate_no_embedding,
++                    batch.candidate_category, batch.candidate_numeric, covis, tie_key=tie_key,
++                )
++            edge_bias = None if set_biases is None else set_biases[block_idx]
++            token = among_candidates(token, batch.candidate_mask, bias=edge_bias)
++        if not self.set_blocks and self.peer_retrieval is not None:
++            token = token + self.peer_retrieval(
++                token, candidate, batch.candidate_mask, batch.candidate_no_embedding,
++                batch.candidate_category, batch.candidate_numeric, covis, tie_key=tie_key,
++            )
+         token = token + domain
++        if gamma_hidden is not None and beta_hidden is not None:
++            with full_precision(token):
++                token = (token.float() * (1.0 + gamma_hidden) + beta_hidden).to(token.dtype)
+ 
+         # The heads run in float32. In bfloat16 the scores are quantised, equal
+         # scores appear inside a feed, and the metric orders ties pessimistically.
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+new file mode 100644
+index 0000000..4413486
+--- /dev/null
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -0,0 +1,669 @@
++"""Clean Online Function Matching for Track 3 distillation.
++
++Fixes every flaw of the legacy ``--aug_cand`` implementation:
++
++1. **Uniform label-free subsampling**: each selected feed keeps
++   ``keep_frac ~ Uniform(0.35, 0.85)`` of its real candidates with
++   ``k_min >= 5`` and **no forced retention of positives** (positives are
++   dropped with the same probability as negatives).
++2. **Synchronous on-device recomputation of in-feed context features**:
++   ``ctx_nd_*``, ``ctx_hn_*``, and ``ctx_hs_*`` are recomputed on the
++   sub-list on GPU/device before both teacher and student forward passes,
++   and ``dense_features`` recomputes within-feed ranks, z-scores, category
++   shares, and ``log(count)`` on the exact same sub-list.
++3. **Clean on-the-fly sub-list teacher & loss**: a frozen ``Ranker`` teacher
++   runs in ``bfloat16`` (under ``torch.no_grad()``) on the **same recomputed
++   sub-list** (never stale full-feed logits):
++   - when ``sum(y_sub) > 0``: ``(1 - w) * click_CE(s_sub, y_sub) + w * KL(p_t || p_s)``;
++   - when ``sum(y_sub) == 0`` (positives dropped or absent): pure
++     ``KL(softmax(t_sub) || softmax(s_sub))`` with zero-division / NaN guards.
++"""
++from __future__ import annotations
++
++from collections.abc import Sequence
++from dataclasses import dataclass, replace
++
++import torch
++from torch import Tensor
++
++from avito_ranker.features.names import FEED_CONTEXT_INPUTS
++from avito_ranker.model.batch import Batch
++from avito_ranker.model.inputs import InputColumn, InputView
++from avito_ranker.model.ranker import Ranker
++from avito_ranker.training.loss import PADDING_LOGIT, production_order_loss
++
++DEFAULT_FM_KEEP_MIN = 0.35
++DEFAULT_FM_KEEP_MAX = 0.85
++DEFAULT_FM_K_MIN = 5
++
++NEIGHBOUR_NAMES = (
++    "ctx_nd_max", "ctx_nd_top5u", "ctx_nd_top5h", "ctx_nd_knn_u", "ctx_nd_knn_h", "ctx_nd_knn_f1",
++    "ctx_nd_ucent", "ctx_nd_hcent", "ctx_nd_knn_u_dev", "ctx_nd_knn_h_dev",
++)
++HARD_NAMES = ("ctx_hn_top1w", "ctx_hn_rrw", "ctx_hn_bestrk", "ctx_hn_margin", "ctx_hn_soft05")
++HARD_TYPE1_NAME = "ctx_hn_e1_rrw"
++SOFT_SETTINGS: dict[str, tuple[int, float, float, int]] = {
++    "ctx_hs_t10": (32, 0.85, 0.10, 0),
++    "ctx_hs_k128": (128, 0.95, 0.05, 0),
++    "ctx_hs_e1": (32, 0.85, 0.05, 1),
++}
++MUTUAL_NAME = "ctx_hs_mutual"
++_FEED_CONTEXT_SET = frozenset(FEED_CONTEXT_INPUTS)
++
++
++@dataclass(frozen=True)
++class FMConfig:
++    """Hyper-parameters of Clean Online Function Matching."""
++
++    fm_prob: float = 0.0
++    keep_min: float = DEFAULT_FM_KEEP_MIN
++    keep_max: float = DEFAULT_FM_KEEP_MAX
++    k_min: int = DEFAULT_FM_K_MIN
++    teacher_weight: float = 0.5
++    unlabeled_kl_weight: float = 1.0
++    temperature: float = 1.0
++    recompute_context: bool = True
++
++    def __post_init__(self) -> None:
++        if not 0.0 <= self.fm_prob <= 1.0:
++            raise ValueError(f"fm_prob must be in [0, 1], got {self.fm_prob}")
++        if not 0.0 < self.keep_min <= self.keep_max <= 1.0:
++            raise ValueError(f"keep_min/max must satisfy 0 < min <= max <= 1, got {self.keep_min}, {self.keep_max}")
++        if self.k_min < 1:
++            raise ValueError(f"k_min must be >= 1, got {self.k_min}")
++        if not 0.0 <= self.teacher_weight <= 1.0:
++            raise ValueError(f"teacher_weight must be in [0, 1], got {self.teacher_weight}")
++        if self.temperature <= 0.0:
++            raise ValueError(f"temperature must be > 0, got {self.temperature}")
++
++    @property
++    def enabled(self) -> bool:
++        return self.fm_prob > 0.0
++
++
++def _gather_valid_history(
++    history_unit: Tensor,
++    valid_mask: Tensor,
++    n_items: int,
++) -> tuple[Tensor, Tensor, Tensor]:
++    """Gather the first ``n_items`` valid (newest-first) history vectors per feed."""
++    B, K, D = history_unit.shape
++    device = history_unit.device
++    if K == 0 or n_items <= 0:
++        return (
++            torch.zeros(B, 0, D, device=device, dtype=torch.float32),
++            torch.zeros(B, 0, device=device, dtype=torch.bool),
++            torch.zeros(B, device=device, dtype=torch.long),
++        )
++    n_keep = min(n_items, K)
++    cumsum = valid_mask.long().cumsum(dim=1)
++    take = valid_mask & (cumsum <= n_keep)
++    slot_idx = torch.where(take, cumsum - 1, n_keep)
++    buf = torch.zeros(B, n_keep + 1, D, device=device, dtype=torch.float32)
++    src = torch.where(take[..., None], history_unit.float(), 0.0)
++    buf.scatter_(1, slot_idx[..., None].expand(-1, -1, D), src)
++    H_out = buf[:, :n_keep, :]
++    nk = valid_mask.sum(dim=1).clamp_max(n_keep)
++    hmask = torch.arange(n_keep, device=device)[None, :] < nk[:, None]
++    H_norm = H_out.norm(dim=-1, keepdim=True)
++    H_out = torch.where(hmask[..., None] & (H_norm > 1e-6), H_out / H_norm.clamp_min(1e-6), 0.0)
++    return H_out, hmask, nk
++
++
++def _top5_similarity(S: Tensor, cand_ok: Tensor, score_vec: Tensor, nan_t: Tensor) -> Tensor:
++    """Mean cosine to the 5 highest-scoring other candidates of the feed."""
++    B, M = cand_ok.shape
++    if M <= 1:
++        return torch.full((B, M), float("nan"), device=S.device, dtype=torch.float32)
++    k6 = min(6, M)
++    top_val, top_idx = score_vec.topk(k6, dim=1, largest=True, sorted=True)
++    cand_arange = torch.arange(M, device=S.device)[None, :, None]
++    valid_top = (top_val[:, None, :] >= -5.0) & (top_idx[:, None, :] != cand_arange)
++    rank_top = valid_top.long().cumsum(dim=-1)
++    use_top = valid_top & (rank_top <= 5)
++    s_top = S.gather(2, top_idx[:, None, :].expand(-1, M, -1))
++    t_cnt = use_top.float().sum(dim=-1)
++    t_sum = (s_top * use_top.float()).sum(dim=-1)
++    return torch.where(cand_ok & (t_cnt > 0), t_sum / t_cnt.clamp_min(1.0), nan_t)
++
++
++def _compute_neighbours_torch(
++    batch: Batch,
++    V: Tensor,
++    cand_ok: Tensor,
++    u: Tensor,
++    uok: Tensor,
++    H32: Tensor,
++    hmask32: Tensor,
++    nk32: Tensor,
++) -> dict[str, Tensor]:
++    """Compute the 10 ``ctx_nd_*`` columns on device matching ``feed_context.py``."""
++    B, M = cand_ok.shape
++    device = V.device
++    nan_t = torch.tensor(float("nan"), device=device, dtype=torch.float32)
++
++    cos_user = torch.where(cand_ok & uok[:, None], torch.einsum("bmd,bd->bm", V, u), nan_t)
++    if H32.shape[1] > 0:
++        sim_h32 = torch.bmm(V, H32.transpose(1, 2)).masked_fill(~hmask32[:, None, :], -2.0)
++        max_history = torch.where(cand_ok & (nk32[:, None] > 0), sim_h32.max(dim=-1).values, nan_t)
++    else:
++        max_history = torch.full((B, M), float("nan"), device=device, dtype=torch.float32)
++
++    k10 = min(10, H32.shape[1])
++    if k10 > 0:
++        h_sum = (H32[:, :k10, :] * hmask32[:, :k10, None].float()).sum(dim=1)
++        h_norm = h_sum.norm(dim=-1)
++        hok = h_norm > 1e-6
++        h = torch.where(hok[:, None], h_sum / h_norm[:, None].clamp_min(1e-6), 0.0)
++    else:
++        hok = torch.zeros(B, device=device, dtype=torch.bool)
++        h = torch.zeros_like(u)
++
++    fm_sum = (V * cand_ok[..., None].float()).sum(dim=1)
++    fm_norm = fm_sum.norm(dim=-1)
++    fmok = fm_norm > 1e-6
++    fm = torch.where(fmok[:, None], fm_sum / fm_norm[:, None].clamp_min(1e-6), 0.0)
++
++    S = torch.bmm(V, V.transpose(1, 2))
++    eye = torch.eye(M, device=device, dtype=torch.bool)[None, :, :]
++    other_ok = cand_ok[:, None, :] & (~eye)
++    has_other = other_ok.any(dim=-1)
++
++    ctx_nd_max = torch.where(cand_ok & has_other, S.masked_fill(~other_ok, -2.0).max(dim=-1).values, nan_t)
++
++    cu = torch.where(cand_ok & uok[:, None] & torch.isfinite(cos_user), cos_user, torch.tensor(-9.0, device=device))
++    ch = torch.where(cand_ok & torch.isfinite(max_history), max_history, torch.tensor(-9.0, device=device))
++    ctx_nd_top5u = _top5_similarity(S, cand_ok, cu, nan_t)
++    ctx_nd_top5h = _top5_similarity(S, cand_ok, ch, nan_t)
++
++    w = torch.where(other_ok, torch.exp(20.0 * (S - 1.0)), 0.0)
++    vu_ok = other_ok & uok[:, None, None] & torch.isfinite(cos_user)[:, None, :]
++    wu = torch.where(vu_ok, w, 0.0)
++    wu_sum = wu.sum(dim=-1)
++    ctx_nd_knn_u = torch.where(
++        cand_ok & (wu_sum > 0),
++        (wu * torch.nan_to_num(cos_user, nan=0.0)[:, None, :]).sum(dim=-1) / wu_sum.clamp_min(1e-30),
++        nan_t,
++    )
++
++    vh_ok = other_ok & torch.isfinite(max_history)[:, None, :]
++    wh = torch.where(vh_ok, w, 0.0)
++    wh_sum = wh.sum(dim=-1)
++    ctx_nd_knn_h = torch.where(
++        cand_ok & (wh_sum > 0),
++        (wh * torch.nan_to_num(max_history, nan=0.0)[:, None, :]).sum(dim=-1) / wh_sum.clamp_min(1e-30),
++        nan_t,
++    )
++
++    f1 = batch.candidate_numeric[..., 0].float()
++    vf1_ok = other_ok & torch.isfinite(f1)[:, None, :]
++    wf1 = torch.where(vf1_ok, w, 0.0)
++    wf1_sum = wf1.sum(dim=-1)
++    ctx_nd_knn_f1 = torch.where(
++        cand_ok & (wf1_sum > 0),
++        (wf1 * torch.nan_to_num(f1, nan=0.0)[:, None, :]).sum(dim=-1) / wf1_sum.clamp_min(1e-30),
++        nan_t,
++    )
++
++    cfm = torch.einsum("bmd,bd->bm", V, fm)
++    ctx_nd_ucent = torch.where(cand_ok & uok[:, None] & fmok[:, None], cos_user - cfm, nan_t)
++    ctx_nd_hcent = torch.where(
++        cand_ok & hok[:, None] & fmok[:, None],
++        torch.einsum("bmd,bd->bm", V, h) - cfm,
++        nan_t,
++    )
++    ctx_nd_knn_u_dev = cos_user - ctx_nd_knn_u
++    ctx_nd_knn_h_dev = max_history - ctx_nd_knn_h
++
++    return {
++        "ctx_nd_max": ctx_nd_max,
++        "ctx_nd_top5u": ctx_nd_top5u,
++        "ctx_nd_top5h": ctx_nd_top5h,
++        "ctx_nd_knn_u": ctx_nd_knn_u,
++        "ctx_nd_knn_h": ctx_nd_knn_h,
++        "ctx_nd_knn_f1": ctx_nd_knn_f1,
++        "ctx_nd_ucent": ctx_nd_ucent,
++        "ctx_nd_hcent": ctx_nd_hcent,
++        "ctx_nd_knn_u_dev": ctx_nd_knn_u_dev,
++        "ctx_nd_knn_h_dev": ctx_nd_knn_h_dev,
++    }
++
++
++def _hard_competition_torch(
++    V: Tensor,
++    cand_ok: Tensor,
++    mask: Tensor,
++    real_m: Tensor,
++    H: Tensor,
++    hmask: Tensor,
++    nk: Tensor,
++    decay: float = 0.85,
++) -> dict[str, Tensor]:
++    """Compute the 5 hard-competition ``ctx_hn_*`` columns matching ``feed_context.py``."""
++    B, M = cand_ok.shape
++    device = V.device
++    K_h = H.shape[1]
++    if K_h == 0:
++        empty = torch.full((B, M), float("nan"), device=device, dtype=torch.float32)
++        return {name: empty.clone() for name in HARD_NAMES}
++
++    nan_t = torch.tensor(float("nan"), device=device, dtype=torch.float32)
++    S_raw = torch.bmm(V, H.transpose(1, 2))
++    S_for_rank = torch.where(mask[..., None], torch.where(cand_ok[..., None], S_raw, -9.0), -1e9)
++    order = S_for_rank.argsort(dim=1, descending=True, stable=True)
++    ranks = torch.empty_like(order)
++    ranks.scatter_(1, order, torch.arange(M, device=device)[None, :, None].expand_as(order))
++
++    top2_k = min(2, M)
++    top2_val, top2_idx = S_for_rank.topk(top2_k, dim=1, largest=True, sorted=True)
++    b1 = top2_val[:, 0:1, :]
++    top1_cand = top2_idx[:, 0:1, :]
++    if top2_k > 1:
++        b2 = torch.where((real_m > 1)[:, None, None], top2_val[:, 1:2, :], torch.tensor(-9.0, device=device))
++    else:
++        b2 = torch.full_like(b1, -9.0)
++
++    cand_idx_grid = torch.arange(M, device=device)[None, :, None]
++    best_other = torch.where(cand_idx_grid == top1_cand, b2, b1)
++
++    w = (decay ** torch.arange(K_h, device=device, dtype=torch.float32))[None, :] * hmask.float()
++    wsum = w.sum(dim=1, keepdim=True)
++
++    top1w = (((cand_idx_grid == top1_cand) & cand_ok[..., None]).float() * w[:, None, :]).sum(dim=-1)
++    rrw = ((w[:, None, :] / (1.0 + ranks.float())) * hmask[:, None, :].float()).sum(dim=-1)
++
++    jb = S_raw.masked_fill(~hmask[:, None, :], -1e9).argmax(dim=-1, keepdim=True)
++    denom_m = (real_m[:, None] - 1.0).clamp_min(1.0)
++    bestrk = torch.where(real_m[:, None] > 1, ranks.gather(2, jb).squeeze(-1).float() / denom_m, 0.0)
++    margin = S_raw.gather(2, jb).squeeze(-1) - best_other.gather(2, jb).squeeze(-1)
++
++    S_ok = torch.where(cand_ok[..., None], S_raw, -1e9)
++    p05 = torch.softmax(S_ok / 0.05, dim=1) * cand_ok[..., None].float()
++    soft05 = (p05 * w[:, None, :]).sum(dim=-1) / wsum.clamp_min(1e-30) * real_m[:, None]
++
++    valid = cand_ok & (nk[:, None] > 0)
++    w_safe = wsum.clamp_min(1e-30)
++    return {
++        "ctx_hn_top1w": torch.where(valid, top1w / w_safe, nan_t),
++        "ctx_hn_rrw": torch.where(valid, rrw / w_safe, nan_t),
++        "ctx_hn_bestrk": torch.where(valid, bestrk, nan_t),
++        "ctx_hn_margin": torch.where(valid, margin, nan_t),
++        "ctx_hn_soft05": torch.where(valid, soft05, nan_t),
++    }
++
++
++def _soft_competition_torch(
++    V: Tensor,
++    cand_ok: Tensor,
++    real_m: Tensor,
++    H: Tensor,
++    hmask: Tensor,
++    nk: Tensor,
++    decay: float,
++    tau: float,
++    compute_mutual: bool = False,
++) -> tuple[Tensor, Tensor | None]:
++    """Compute one ``ctx_hs_*`` softmax-share column (and optionally ``ctx_hs_mutual``)."""
++    B, M = cand_ok.shape
++    device = V.device
++    K_h = H.shape[1]
++    if K_h == 0:
++        empty = torch.full((B, M), float("nan"), device=device, dtype=torch.float32)
++        return empty, (empty.clone() if compute_mutual else None)
++
++    nan_t = torch.tensor(float("nan"), device=device, dtype=torch.float32)
++    S_raw = torch.bmm(V, H.transpose(1, 2))
++    S_ok = torch.where(cand_ok[..., None], S_raw, -1e9)
++    w = (decay ** torch.arange(K_h, device=device, dtype=torch.float32))[None, :] * hmask.float()
++    wsum = w.sum(dim=1, keepdim=True)
++    has_cand_ok = cand_ok.any(dim=1, keepdim=True)
++
++    p = torch.softmax(S_ok / tau, dim=1) * cand_ok[..., None].float()
++    mass = (p * w[:, None, :]).sum(dim=-1) / wsum.clamp_min(1e-30) * real_m[:, None]
++    valid_out = cand_ok & (nk[:, None] > 0) & has_cand_ok
++    out_mass = torch.where(valid_out, mass, nan_t)
++
++    out_mutual: Tensor | None = None
++    if compute_mutual:
++        nearest_h = S_raw.masked_fill(~hmask[:, None, :], -1e9).argmax(dim=-1)
++        ib = S_ok.argmax(dim=1)
++        cand_grid = torch.arange(M, device=device)[None, :, None]
++        hist_grid = torch.arange(K_h, device=device)[None, None, :]
++        match = (ib[:, None, :] == cand_grid) & (nearest_h[:, :, None] == hist_grid) & hmask[:, None, :]
++        mut = (match.float() * w[:, None, :]).sum(dim=-1) / wsum.clamp_min(1e-30)
++        out_mutual = torch.where(valid_out, mut, nan_t)
++    return out_mass, out_mutual
++
++
++def _scale_like_column(values: Tensor, column: InputColumn) -> Tensor:
++    """Apply ``InputColumn`` scaling on-device in float32."""
++    if column.scaling == "presence":
++        return torch.isfinite(values).float()
++    v = values.float()
++    if column.scaling == "clip_5":
++        v = v.clamp(-5.0, 5.0)
++    elif column.scaling == "log_count":
++        v = torch.log1p(v.clamp_min(0.0))
++    else:
++        v = v.clamp(-10.0, 10.0)
++    return torch.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
++
++
++@torch.no_grad()
++def recompute_feed_context(batch: Batch, view: InputView, inputs: Tensor | None = None) -> Tensor:
++    """Recompute all in-feed context inputs (``ctx_nd_*``, ``ctx_hn_*``, ``ctx_hs_*``) on-device.
++
++    Returns a fresh ``[B, M, n_inputs]`` float32 tensor with the same ``InputColumn`` scaling
++    applied, leaving ``batch`` untouched.
++    """
++    out = (batch.inputs if inputs is None else inputs).clone().float()
++    col_idx = {col.file: i for i, col in enumerate(view.columns) if col.file in _FEED_CONTEXT_SET}
++    if not col_idx:
++        return out
++
++    mask = batch.candidate_mask
++    real_m = mask.sum(dim=1).float()
++    cand_ok = (~batch.candidate_no_embedding) & mask
++
++    V = torch.where(cand_ok[..., None], batch.candidate_unit.float(), 0.0)
++    V_norm = V.norm(dim=-1, keepdim=True)
++    V = torch.where(cand_ok[..., None] & (V_norm > 1e-6), V / V_norm.clamp_min(1e-6), 0.0)
++
++    u = batch.user_unit.float()
++    u_norm = u.norm(dim=-1)
++    uok = u_norm > 1e-6
++    u = torch.where(uok[:, None], u / u_norm[:, None].clamp_min(1e-6), 0.0)
++
++    need_nbr = any(name in col_idx for name in NEIGHBOUR_NAMES)
++    need_hard_all = any(name in col_idx for name in HARD_NAMES)
++    need_hard_e1 = HARD_TYPE1_NAME in col_idx
++    need_t10 = ("ctx_hs_t10" in col_idx) or (MUTUAL_NAME in col_idx)
++    need_k128 = "ctx_hs_k128" in col_idx
++    need_hs_e1 = "ctx_hs_e1" in col_idx
++
++    H32, hmask32, nk32 = _gather_valid_history(batch.history_unit, batch.history_has_embedding, 32)
++    computed: dict[str, Tensor] = {}
++
++    if need_nbr:
++        computed.update(_compute_neighbours_torch(batch, V, cand_ok, u, uok, H32, hmask32, nk32))
++
++    if need_hard_all:
++        computed.update(_hard_competition_torch(V, cand_ok, mask, real_m, H32, hmask32, nk32, decay=0.85))
++
++    if need_hard_e1 or need_hs_e1:
++        e1_mask = batch.history_has_embedding & (batch.history_event_type == 1)
++        H32_e1, hmask32_e1, nk32_e1 = _gather_valid_history(batch.history_unit, e1_mask, 32)
++        if need_hard_e1:
++            computed[HARD_TYPE1_NAME] = _hard_competition_torch(
++                V, cand_ok, mask, real_m, H32_e1, hmask32_e1, nk32_e1, decay=0.85
++            )["ctx_hn_rrw"]
++        if need_hs_e1:
++            computed["ctx_hs_e1"], _ = _soft_competition_torch(
++                V, cand_ok, real_m, H32_e1, hmask32_e1, nk32_e1, decay=0.85, tau=0.05
++            )
++
++    if need_t10:
++        mass_t10, mutual_t10 = _soft_competition_torch(
++            V, cand_ok, real_m, H32, hmask32, nk32, decay=0.85, tau=0.10, compute_mutual=True
++        )
++        computed["ctx_hs_t10"] = mass_t10
++        assert mutual_t10 is not None
++        computed[MUTUAL_NAME] = mutual_t10
++
++    if need_k128:
++        H128, hmask128, nk128 = _gather_valid_history(batch.history_unit, batch.history_has_embedding, 128)
++        computed["ctx_hs_k128"], _ = _soft_competition_torch(
++            V, cand_ok, real_m, H128, hmask128, nk128, decay=0.95, tau=0.05
++        )
++
++    for name, idx in col_idx.items():
++        scaled = _scale_like_column(computed[name], view.columns[idx])
++        out[:, :, idx] = torch.where(mask, scaled, scaled[:, :1])
++    return out
++
++
++def _gather_cand_1d(tensor: Tensor, idx: Tensor) -> Tensor:
++    return tensor.gather(1, idx)
++
++
++def _gather_cand_2d(tensor: Tensor, idx: Tensor) -> Tensor:
++    return tensor.gather(1, idx[..., None].expand(-1, -1, tensor.shape[-1]))
++
++
++@torch.no_grad()
++def subsample_batch(
++    batch: Batch,
++    view: InputView,
++    fm_prob: float = 1.0,
++    keep_min: float = DEFAULT_FM_KEEP_MIN,
++    keep_max: float = DEFAULT_FM_KEEP_MAX,
++    k_min: int = DEFAULT_FM_K_MIN,
++    recompute_context: bool = True,
++    generator: torch.Generator | None = None,
++) -> tuple[Batch, Tensor]:
++    """Uniformly subsample candidate slates without preserving positives, and recompute context features.
++
++    Returns ``(sub_batch, fm_applied_mask)``, leaving the input ``batch`` unmutated.
++    """
++    if not 0.0 <= fm_prob <= 1.0:
++        raise ValueError(f"fm_prob must be in [0, 1], got {fm_prob}")
++    if not 0.0 < keep_min <= keep_max <= 1.0:
++        raise ValueError(f"keep_min/max must satisfy 0 < min <= max <= 1, got {keep_min}, {keep_max}")
++    if k_min < 1:
++        raise ValueError(f"k_min must be >= 1, got {k_min}")
++
++    device = batch.device
++    B, M = batch.candidate_mask.shape
++    orig_sizes = batch.candidate_mask.sum(dim=1)
++
++    if fm_prob <= 0.0:
++        return batch, torch.zeros(B, device=device, dtype=torch.bool)
++
++    apply_fm = (torch.rand(B, device=device, generator=generator) < fm_prob) & (orig_sizes > k_min)
++    if not apply_fm.any():
++        return batch, apply_fm
++
++    keep_frac = keep_min + (keep_max - keep_min) * torch.rand(B, device=device, generator=generator)
++    k_target = torch.clamp(torch.round(keep_frac * orig_sizes.float()).long(), min=k_min)
++    k_target = torch.minimum(k_target, orig_sizes)
++    k_b = torch.where(apply_fm, k_target, orig_sizes)
++
++    M_sub = int(k_b.max().item())
++    if M_sub <= 0:
++        return batch, torch.zeros(B, device=device, dtype=torch.bool)
++
++    u = torch.rand(B, M, device=device, generator=generator)
++    u = u.masked_fill(~batch.candidate_mask, 2.0)
++    if (~apply_fm).any():
++        seq_order = torch.arange(M, device=device, dtype=u.dtype)[None, :] / (M + 1.0)
++        u = torch.where(apply_fm[:, None], u, torch.where(batch.candidate_mask, seq_order, 2.0))
++
++    _, perm = torch.sort(u, dim=1)
++    slot = torch.arange(M_sub, device=device)[None, :]
++    sub_mask = slot < k_b[:, None]
++    sel = torch.where(sub_mask, perm[:, :M_sub], M)
++    sel_sorted, _ = torch.sort(sel, dim=1)
++    first_kept = sel_sorted[:, :1].clamp_max(M - 1)
++    gather_idx = torch.where(sub_mask, sel_sorted, first_kept)
++
++    sub_target = _gather_cand_1d(batch.target, gather_idx) * sub_mask.float() if batch.target is not None else None
++    sub_pos = _gather_cand_1d(batch.position, gather_idx) if batch.position is not None else None
++    sub_ft = _gather_cand_2d(batch.finetune_extras, gather_idx) if batch.finetune_extras is not None else None
++    sub_covis = (
++        _gather_cand_1d(batch.candidate_covis, gather_idx) * sub_mask.float()
++        if batch.candidate_covis is not None
++        else None
++    )
++    sub_lag = (
++        _gather_cand_2d(batch.lag_features, gather_idx)
++        if (batch.lag_features is not None and batch.lag_features.ndim == 3)
++        else batch.lag_features
++    )
++
++    sub_batch = replace(
++        batch,
++        feed_size=k_b,
++        candidate_mask=sub_mask,
++        candidate_row=_gather_cand_1d(batch.candidate_row, gather_idx),
++        candidate_embedding=_gather_cand_2d(batch.candidate_embedding, gather_idx),
++        candidate_unit=_gather_cand_2d(batch.candidate_unit, gather_idx),
++        candidate_no_embedding=_gather_cand_1d(batch.candidate_no_embedding, gather_idx),
++        candidate_category=_gather_cand_1d(batch.candidate_category, gather_idx),
++        candidate_numeric=_gather_cand_2d(batch.candidate_numeric, gather_idx),
++        inputs=_gather_cand_2d(batch.inputs, gather_idx),
++        target=sub_target,
++        position=sub_pos,
++        finetune_extras=sub_ft,
++        candidate_covis=sub_covis,
++        lag_features=sub_lag,
++    )
++    if recompute_context:
++        sub_batch.inputs = recompute_feed_context(sub_batch, view)
++    return sub_batch, apply_fm
++
++
++class FrozenTeacher:
++    """Frozen ``Ranker`` (or ensemble of ``Ranker``s) scored in ``bfloat16`` on the sub-list."""
++
++    def __init__(self, models: Ranker | Sequence[Ranker]):
++        model_list = [models] if isinstance(models, Ranker) else list(models)
++        if not model_list:
++            raise ValueError("FrozenTeacher requires at least one Ranker")
++        for m in model_list:
++            m.eval()
++            for p in m.parameters():
++                p.requires_grad_(False)
++        self.models: tuple[Ranker, ...] = tuple(model_list)
++
++    @property
++    def view(self) -> InputView:
++        return self.models[0].config.view
++
++    @torch.no_grad()
++    def score(self, batch: Batch) -> Tensor:
++        """Compute teacher logits in ``bfloat16`` with no gradients on the given ``batch``."""
++        total: Tensor | None = None
++        mask = batch.candidate_mask
++        denom = mask.sum(dim=1, keepdim=True).float().clamp_min(1.0)
++        for model in self.models:
++            dense = model.dense_features(batch)
++            with torch.autocast(batch.device.type, dtype=torch.bfloat16):
++                scores = model(batch, dense, with_position_scores=False)
++            s = scores.float()
++            # Per-feed centring keeps ensemble sums numerically clean; softmax is shift-invariant.
++            mean = (s * mask.float()).sum(dim=1, keepdim=True) / denom
++            centred = (s - mean) * mask.float()
++            total = centred if total is None else (total + centred)
++        assert total is not None
++        return total / len(self.models)
++
++
++def clean_fm_loss(
++    student_scores: Tensor,
++    teacher_scores: Tensor,
++    clicks: Tensor,
++    mask: Tensor,
++    max_feeds: int,
++    teacher_weight: float = 0.5,
++    unlabeled_kl_weight: float = 1.0,
++    temperature: float = 1.0,
++    allow_no_click_kl: Tensor | None = None,
++) -> Tensor:
++    """Clean Function Matching loss on a sub-sampled slate.
++
++    * Feeds with ``sum(y_sub) > 0``: ``(1 - w) * click_CE(s_sub, y_sub) + w * KL(p_t || p_s)``.
++    * Feeds with ``sum(y_sub) == 0``: pure ``KL(softmax(t_sub) || softmax(s_sub))``,
++      without dividing by zero or producing NaN/Inf.
++    """
++    student_masked = student_scores.float().masked_fill(~mask, PADDING_LOGIT)
++    teacher_masked = (teacher_scores.float() / temperature).masked_fill(~mask, PADDING_LOGIT)
++
++    log_p_s = torch.log_softmax(student_masked, dim=1)
++    log_p_t = torch.log_softmax(teacher_masked, dim=1)
++    p_t = torch.softmax(teacher_masked, dim=1) * mask.float()
++
++    per_feed_kl = torch.where(mask, p_t * (log_p_t - log_p_s), torch.zeros_like(log_p_s)).sum(dim=1)
++
++    clicks_masked = torch.where(mask, clicks.float(), torch.zeros_like(log_p_s))
++    n_clicks = clicks_masked.sum(dim=1)
++    has_clicks = n_clicks > 0
++    click_dist = clicks_masked / n_clicks.clamp_min(1.0)[:, None]
++    per_feed_click_ce = -(click_dist * log_p_s).sum(dim=1)
++
++    loss_with_clicks = (1.0 - teacher_weight) * per_feed_click_ce + teacher_weight * per_feed_kl
++    if allow_no_click_kl is None:
++        no_click_w = unlabeled_kl_weight
++    else:
++        no_click_w = unlabeled_kl_weight * allow_no_click_kl.float()
++    loss_no_clicks = no_click_w * per_feed_kl
++
++    valid_feed = (mask.sum(dim=1) > 0).float()
++    per_feed = torch.where(has_clicks, loss_with_clicks, loss_no_clicks) * valid_feed
++    return per_feed.sum() / max(1, int(max_feeds))
++
++
++def clean_fm_step_loss(
++    student: Ranker,
++    teacher: FrozenTeacher,
++    batch: Batch,
++    fm_config: FMConfig,
++    max_feeds: int,
++    exploration: Tensor | None = None,
++    position_loss_weight: float = 0.0,
++    position_temperature: float = 10.0,
++    generator: torch.Generator | None = None,
++) -> tuple[Tensor, Batch, Tensor]:
++    """Run one full Clean Online Function Matching training loss step.
++
++    1. Sub-sample candidate slates uniformly (without forcing positives).
++    2. Recompute ``ctx_*`` in-feed context features on-device.
++    3. Score frozen ``teacher`` in ``bfloat16`` (no grad) on the same sub-list.
++    4. Forward ``student`` in ``bfloat16`` on the exact same sub-list.
++    5. Compute ``clean_fm_loss`` + optional ``production_order_loss``.
++    """
++    sub_batch, fm_applied = subsample_batch(
++        batch,
++        student.config.view,
++        fm_prob=fm_config.fm_prob,
++        keep_min=fm_config.keep_min,
++        keep_max=fm_config.keep_max,
++        k_min=fm_config.k_min,
++        recompute_context=fm_config.recompute_context,
++        generator=generator,
++    )
++    teacher_scores = teacher.score(sub_batch)
++    student_dense = student.dense_features(sub_batch)
++    with_pos = position_loss_weight > 0.0 and sub_batch.position is not None
++    with torch.autocast(sub_batch.device.type, dtype=torch.bfloat16):
++        if with_pos:
++            student_scores, position_scores = student(sub_batch, student_dense, with_position_scores=True)
++        else:
++            student_scores = student(sub_batch, student_dense, with_position_scores=False)
++            position_scores = None
++
++    assert sub_batch.target is not None
++    loss = clean_fm_loss(
++        student_scores,
++        teacher_scores,
++        sub_batch.target,
++        sub_batch.candidate_mask,
++        max_feeds=max_feeds,
++        teacher_weight=fm_config.teacher_weight,
++        unlabeled_kl_weight=fm_config.unlabeled_kl_weight,
++        temperature=fm_config.temperature,
++        allow_no_click_kl=fm_applied,
++    )
++    if with_pos and position_scores is not None:
++        if exploration is None:
++            feed_weight = torch.ones(sub_batch.candidate_mask.shape[0], device=sub_batch.device, dtype=torch.float32)
++        else:
++            feed_weight = 1.0 - exploration[sub_batch.feed_index]
++        loss = loss + production_order_loss(
++            position_scores,
++            sub_batch.position,
++            sub_batch.candidate_mask,
++            feed_weight,
++            position_temperature,
++            position_loss_weight,
++        )
++    return loss, sub_batch, fm_applied
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index 167d670..c784bd4 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -79,9 +79,10 @@ from avito_ranker.data.flatten import feed_offsets, read_feeds, rows_of_feeds
+ from avito_ranker.data.loader import SplitTensors, load_split, plan_batches
+ from avito_ranker.io import refuse_existing
+ from avito_ranker.metrics import ndcg
+-from avito_ranker.model import Ranker, RankerConfig, dense_statistics, load_recipe, save_checkpoint
++from avito_ranker.model import Ranker, RankerConfig, dense_statistics, load_ranker, load_recipe, save_checkpoint
+ from avito_ranker.model.batch import Batch
+ from avito_ranker.paths import path
++from avito_ranker.training.clean_function_matching import FMConfig, FrozenTeacher, clean_fm_step_loss
+ from avito_ranker.training.cooldown import ExplorationBatches, exploration_pool, position_weight
+ from avito_ranker.training.loss import distillation_target, listwise_loss, production_order_loss
+ from avito_ranker.training.optim import Schedule, build_optimizers, set_learning_rate
+@@ -118,6 +119,13 @@ class TrainingRecipe:
+     holdout_feeds: int             # 0 = train on every feed and keep the last step
+     select_from_step: int
+     eval_every: int
++    fm_prob: float = 0.0
++    fm_keep_min: float = 0.35
++    fm_keep_max: float = 0.85
++    fm_k_min: int = 5
++    fm_temperature: float = 1.0
++    fm_unlabeled_kl_weight: float = 1.0
++    fm_teacher_checkpoints: tuple[str, ...] = ()
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -129,6 +137,7 @@ class TrainingRecipe:
+         if "width" in table:
+             model = replace(model, d_model=table["width"])
+         targets, schedule, batches, holdout = table["targets"], table["schedule"], table["batches"], table["holdout"]
++        fm = table.get("function_matching", {})
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -149,15 +158,30 @@ class TrainingRecipe:
+             holdout_feeds=holdout["feeds"],
+             select_from_step=holdout.get("select_from_step", 0),
+             eval_every=holdout["eval_every"],
++            fm_prob=float(fm.get("prob", 0.0)),
++            fm_keep_min=float(fm.get("keep_min", 0.35)),
++            fm_keep_max=float(fm.get("keep_max", 0.85)),
++            fm_k_min=int(fm.get("k_min", 5)),
++            fm_temperature=float(fm.get("temperature", 1.0)),
++            fm_unlabeled_kl_weight=float(fm.get("unlabeled_kl_weight", 1.0)),
++            fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
+         )
+-        if (recipe.teacher is None) != (recipe.teacher_weight == 0):
++        if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+                              "and a positive weight needs a teacher")
++        if recipe.fm_prob > 0.0 and not recipe.fm_teacher_checkpoints:
++            raise ValueError(f"{file}: function_matching.prob > 0 requires function_matching.teacher_checkpoints")
+         return recipe
+ 
+     def settings(self) -> dict:
+         """The recipe as plain values, for the log and the checkpoint."""
+-        values = {key: value for key, value in asdict(self).items() if key not in ("name", "model")}
++        skip = {"name", "model"}
++        if self.fm_prob == 0.0:
++            skip |= {
++                "fm_prob", "fm_keep_min", "fm_keep_max", "fm_k_min",
++                "fm_temperature", "fm_unlabeled_kl_weight", "fm_teacher_checkpoints",
++            }
++        values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+ 
+@@ -233,8 +257,32 @@ class RunFiles:
+ 
+ # ----------------------------------------------------------------------------- one step
+ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher: Tensor | None,
+-                  exploration: Tensor, position_loss_weight: float) -> Tensor:
++                  exploration: Tensor, position_loss_weight: float,
++                  online_teacher: FrozenTeacher | None = None,
++                  fm_generator: torch.Generator | None = None) -> Tensor:
+     """The loss of one batch: the main listwise loss plus the weighted production-order loss."""
++    if online_teacher is not None and recipe.fm_prob > 0.0:
++        fm_cfg = FMConfig(
++            fm_prob=recipe.fm_prob,
++            keep_min=recipe.fm_keep_min,
++            keep_max=recipe.fm_keep_max,
++            k_min=recipe.fm_k_min,
++            teacher_weight=recipe.teacher_weight,
++            unlabeled_kl_weight=recipe.fm_unlabeled_kl_weight,
++            temperature=recipe.fm_temperature,
++        )
++        loss, _, _ = clean_fm_step_loss(
++            model,
++            online_teacher,
++            batch,
++            fm_cfg,
++            max_feeds=recipe.max_feeds,
++            exploration=exploration,
++            position_loss_weight=position_loss_weight,
++            position_temperature=recipe.position_temperature,
++            generator=fm_generator,
++        )
++        return loss
+     dense = model.dense_features(batch)
+     with torch.autocast(batch.device.type, dtype=torch.bfloat16):
+         scores, position_scores = model(batch, dense, with_position_scores=True)
+@@ -327,6 +375,8 @@ class Run:
+     schedule: Schedule
+     teacher: Tensor | None
+     explorer: ExplorationBatches
++    online_teacher: FrozenTeacher | None = None
++    fm_generator: torch.Generator | None = None
+ 
+ 
+ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: RunLog) -> Run:
+@@ -367,15 +417,24 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+     log(f"train feeds {len(feeds)}, steps/epoch {run_plan.steps_per_epoch}, total steps {total}")
+ 
+     teacher = None
+-    if recipe.teacher:
++    if recipe.teacher and recipe.fm_prob == 0.0:
+         teacher = load_teacher(recipe.teacher, train.n_candidates, device)
+         log(f"teacher {recipe.teacher} ({path(f'teachers.{recipe.teacher}').name}), weight {recipe.teacher_weight}")
++    online_teacher = None
++    fm_generator = None
++    if recipe.fm_prob > 0.0:
++        teacher_models = [load_ranker(ckpt, device) for ckpt in recipe.fm_teacher_checkpoints]
++        online_teacher = FrozenTeacher(teacher_models)
++        fm_generator = torch.Generator(device=device).manual_seed(seed + 2)
++        log(f"clean function matching: prob={recipe.fm_prob}, keep=[{recipe.fm_keep_min}, {recipe.fm_keep_max}], "
++            f"k_min={recipe.fm_k_min}, teachers={len(teacher_models)}")
+     pool = exploration_pool(feeds, exploration_np)
+     explorer = ExplorationBatches(train, pool, recipe.exploration_probability, seed + 1,
+                                   recipe.max_candidates, recipe.max_feeds)
+     log(f"cooldown: from step {schedule.cooldown_start}, exploration batches with probability "
+         f"{recipe.exploration_probability}, exploration pool {len(pool)} feeds")
+-    return Run(model, train, val, run_plan, holdout_rows, exploration, optimizers, schedule, teacher, explorer)
++    return Run(model, train, val, run_plan, holdout_rows, exploration, optimizers, schedule, teacher, explorer,
++               online_teacher=online_teacher, fm_generator=fm_generator)
+ 
+ 
+ def _run_steps(run: Run, recipe: TrainingRecipe, log: RunLog) -> tuple[Ranker, np.ndarray, dict]:
+@@ -396,7 +455,11 @@ def _run_steps(run: Run, recipe: TrainingRecipe, log: RunLog) -> tuple[Ranker, n
+             batch_feeds = explorer.next()
+         batch = train.gather(batch_feeds, with_positions=True)
+         weight = position_weight(schedule, step, recipe.position_weight, recipe.position_weight_end)
+-        loss = training_loss(model, batch, recipe, run.teacher, run.exploration, weight)
++        if run.online_teacher is not None and recipe.fm_prob > 0.0:
++            loss = training_loss(model, batch, recipe, run.teacher, run.exploration, weight,
++                                 online_teacher=run.online_teacher, fm_generator=run.fm_generator)
++        else:
++            loss = training_loss(model, batch, recipe, run.teacher, run.exploration, weight)
+         for optimizer in run.optimizers:
+             optimizer.zero_grad(set_to_none=True)
+         loss.backward()
+diff --git a/tests/test_clean_function_matching.py b/tests/test_clean_function_matching.py
+new file mode 100644
+index 0000000..88c51c6
+--- /dev/null
++++ b/tests/test_clean_function_matching.py
+@@ -0,0 +1,653 @@
++"""Tests for Clean Online Function Matching (Track 3)."""
++from __future__ import annotations
++
++import importlib.util
++import math
++import sys
++import types
++from dataclasses import replace
++from pathlib import Path
++
++import numpy as np
++import pytest
++import torch
++from avito_ranker.model import Batch, Ranker, RankerConfig, load_recipe
++from avito_ranker.model.batch import unit_length
++from avito_ranker.training.clean_function_matching import (
++    FMConfig,
++    FrozenTeacher,
++    clean_fm_loss,
++    clean_fm_step_loss,
++    recompute_feed_context,
++    subsample_batch,
++)
++from avito_ranker.training.optim import build_optimizers
++from support import RECIPE_DIR
++
++
++def _make_synthetic_batch(
++    view_name: str = "full",
++    sizes: tuple[int, ...] = (20, 24, 15, 32),
++    hist_lengths: tuple[int, ...] = (40, 12, 0, 150),
++    seed: int = 123,
++    all_zero_clicks: bool = False,
++) -> Batch:
++    """Build a self-contained synthetic ``Batch`` with realistic embeddings and padding."""
++    rng = np.random.default_rng(seed)
++    view = load_recipe(view_name).view
++    B = len(sizes)
++    M = max(sizes)
++    K = max(max(hist_lengths), 8)
++    D = 128
++
++    cand_mask = torch.zeros(B, M, dtype=torch.bool)
++    cand_no_emb = torch.zeros(B, M, dtype=torch.bool)
++    cand_emb = torch.zeros(B, M, D, dtype=torch.float32)
++    cand_cat = torch.zeros(B, M, dtype=torch.long)
++    cand_num = torch.zeros(B, M, 5, dtype=torch.float32)
++    target = torch.zeros(B, M, dtype=torch.float32)
++    position = torch.zeros(B, M, dtype=torch.long)
++    inputs = torch.from_numpy(rng.normal(0.0, 2.0, (B, M, view.n_inputs)).astype(np.float32))
++
++    hist_mask = torch.zeros(B, K, dtype=torch.bool)
++    hist_has_emb = torch.zeros(B, K, dtype=torch.bool)
++    hist_emb = torch.zeros(B, K, D, dtype=torch.float32)
++    hist_cat = torch.zeros(B, K, dtype=torch.long)
++    hist_et = torch.ones(B, K, dtype=torch.long)
++    hist_es = torch.zeros(B, K, dtype=torch.long)
++
++    user_emb = torch.from_numpy(rng.integers(-60, 60, (B, D)).astype(np.float32))
++    is_anon = torch.zeros(B, dtype=torch.bool)
++    # Leave feed 2 with anonymous zero user embedding to test edge cases
++    if B >= 3:
++        user_emb[2] = 0.0
++        is_anon[2] = True
++
++    for b in range(B):
++        m = sizes[b]
++        cand_mask[b, :m] = True
++        raw_ce = torch.from_numpy(rng.integers(-60, 60, (m, D)).astype(np.float32))
++        miss_c = torch.from_numpy(rng.random(m) < 0.1)
++        raw_ce[miss_c] = 0.0
++        cand_emb[b, :m] = raw_ce
++        cand_no_emb[b, :m] = miss_c
++        # Repeat first candidate in padding slots (matching SplitTensors.gather)
++        if m < M:
++            cand_emb[b, m:] = cand_emb[b, :1]
++            cand_no_emb[b, m:] = cand_no_emb[b, :1]
++        cand_cat[b, :m] = torch.from_numpy(rng.integers(0, 54, m).astype(np.int64))
++        cand_num[b, :m] = torch.from_numpy(rng.random((m, 5)).astype(np.float32))
++        position[b, :m] = torch.from_numpy(rng.permutation(m).astype(np.int64))
++        if not all_zero_clicks:
++            target[b, int(rng.integers(0, m))] = 1.0
++
++        h = hist_lengths[b]
++        if h > 0:
++            hist_mask[b, :h] = True
++            raw_he = torch.from_numpy(rng.integers(-60, 60, (h, D)).astype(np.float32))
++            miss_h = torch.from_numpy(rng.random(h) < 0.1)
++            raw_he[miss_h] = 0.0
++            hist_emb[b, :h] = raw_he
++            hist_has_emb[b, :h] = ~miss_h
++            hist_cat[b, :h] = torch.from_numpy(rng.integers(0, 54, h).astype(np.int64))
++            hist_et[b, :h] = torch.from_numpy(rng.integers(1, 11, h).astype(np.int64))
++            hist_es[b, :h] = torch.from_numpy(rng.integers(0, 31, h).astype(np.int64))
++
++    batch = Batch(
++        feed_index=torch.arange(B, dtype=torch.long),
++        feed_size=torch.tensor(sizes, dtype=torch.long),
++        history_length=torch.tensor(hist_lengths, dtype=torch.long),
++        is_anonymous=is_anon,
++        candidate_mask=cand_mask,
++        candidate_row=torch.arange(B * M, dtype=torch.long).view(B, M),
++        candidate_embedding=cand_emb,
++        candidate_unit=unit_length(cand_emb),
++        candidate_no_embedding=cand_no_emb,
++        candidate_category=cand_cat,
++        candidate_numeric=cand_num,
++        history_mask=hist_mask,
++        history_unit=unit_length(hist_emb),
++        history_has_embedding=hist_has_emb,
++        history_category=hist_cat,
++        history_event_type=hist_et,
++        history_event_source=hist_es,
++        user_embedding=user_emb,
++        user_unit=unit_length(user_emb),
++        inputs=inputs,
++        target=target,
++        position=position,
++        domain_mix=torch.tensor([[0.8, 0.2, 0.0]], dtype=torch.float32).repeat(B, 1),
++    )
++    batch.inputs = recompute_feed_context(batch, view)
++    return batch
++
++
++def _reference_feed_context_for_feed(batch: Batch, b: int) -> dict[str, np.ndarray]:
++    """Direct scalar/numpy port of ``avito_ranker/features/feed_context.py`` for one feed."""
++    m = int(batch.candidate_mask[b].sum())
++    V = batch.candidate_unit[b, :m].numpy().astype(np.float32)
++    ok = (~batch.candidate_no_embedding[b, :m]).numpy().astype(bool)
++    for i in range(m):
++        if ok[i]:
++            V[i] /= np.sqrt((V[i] ** 2).sum()) + 1e-6
++        else:
++            V[i] = 0.0
++
++    u = batch.user_unit[b].numpy().astype(np.float32)
++    un = float(np.sqrt((u ** 2).sum()))
++    uok = un > 1e-6
++    if uok:
++        u = u / un
++
++    K = int(batch.history_unit.shape[1])
++    h_all = batch.history_unit[b].numpy().astype(np.float32)
++    h_ok = batch.history_has_embedding[b].numpy().astype(bool)
++    h_et = batch.history_event_type[b].numpy()
++    f1 = batch.candidate_numeric[b, :m, 0].numpy().astype(np.float32)
++
++    def gather_h(n_items: int, only_type: int = 0) -> np.ndarray:
++        rows = []
++        for j in range(K):
++            if not h_ok[j]:
++                continue
++            if only_type and h_et[j] != only_type:
++                continue
++            v = h_all[j].copy()
++            v /= np.sqrt((v ** 2).sum()) + 1e-6
++            rows.append(v)
++            if len(rows) >= n_items:
++                break
++        return np.stack(rows, 0) if rows else np.zeros((0, 128), np.float32)
++
++    H32 = gather_h(32, 0)
++    H10 = gather_h(10, 0)
++    H128 = gather_h(128, 0)
++    H32_e1 = gather_h(32, 1)
++
++    cos_user = np.full(m, np.nan, np.float32)
++    max_hist = np.full(m, np.nan, np.float32)
++    for i in range(m):
++        if ok[i]:
++            if uok:
++                cos_user[i] = float((V[i] * u).sum())
++            if len(H32) > 0:
++                max_hist[i] = float((H32 @ V[i]).max())
++
++    fm = V[ok].sum(0) if ok.any() else np.zeros(128, np.float32)
++    fmn = float(np.sqrt((fm ** 2).sum()))
++    if fmn > 0:
++        fm /= fmn
++    h10_mean = H10.sum(0)
++    h10_n = float(np.sqrt((h10_mean ** 2).sum()))
++    hok = h10_n > 0
++    if hok:
++        h10_mean /= h10_n
++
++    S = V @ V.T
++    cu = np.array([cos_user[i] if (ok[i] and uok and not np.isnan(cos_user[i])) else -9.0 for i in range(m)])
++    ch = np.array([max_hist[i] if (ok[i] and not np.isnan(max_hist[i])) else -9.0 for i in range(m)])
++    by_u = np.argsort(-cu)
++    by_h = np.argsort(-ch)
++
++    out: dict[str, np.ndarray] = {
++        k: np.full(m, np.nan, np.float32)
++        for k in (
++            "ctx_nd_max", "ctx_nd_top5u", "ctx_nd_top5h", "ctx_nd_knn_u", "ctx_nd_knn_h", "ctx_nd_knn_f1",
++            "ctx_nd_ucent", "ctx_nd_hcent", "ctx_nd_knn_u_dev", "ctx_nd_knn_h_dev",
++        )
++    }
++    for i in range(m):
++        if not ok[i]:
++            continue
++        mx = -2.0
++        no = 0
++        wsu = wsh = wsf = wu = wh = wf = 0.0
++        for j in range(m):
++            if j == i or not ok[j]:
++                continue
++            s = S[i, j]
++            no += 1
++            mx = max(mx, s)
++            w = math.exp(20.0 * (s - 1.0))
++            if uok and not np.isnan(cos_user[j]):
++                wsu += w * cos_user[j]
++                wu += w
++            if not np.isnan(max_hist[j]):
++                wsh += w * max_hist[j]
++                wh += w
++            if not np.isnan(f1[j]):
++                wsf += w * f1[j]
++                wf += w
++        out["ctx_nd_max"][i] = mx if no > 0 else np.nan
++        for key, order, vals in (("ctx_nd_top5u", by_u, cu), ("ctx_nd_top5h", by_h, ch)):
++            t, st = 0, 0.0
++            for j in order:
++                if j == i or vals[j] < -5:
++                    continue
++                st += S[i, j]
++                t += 1
++                if t >= 5:
++                    break
++            out[key][i] = st / t if t > 0 else np.nan
++        out["ctx_nd_knn_u"][i] = wsu / wu if wu > 0 else np.nan
++        out["ctx_nd_knn_h"][i] = wsh / wh if wh > 0 else np.nan
++        out["ctx_nd_knn_f1"][i] = wsf / wf if wf > 0 else np.nan
++        cfm = float((V[i] * fm).sum())
++        out["ctx_nd_ucent"][i] = float((V[i] * u).sum()) - cfm if (uok and fmn > 0) else np.nan
++        out["ctx_nd_hcent"][i] = float((V[i] * h10_mean).sum()) - cfm if (hok and fmn > 0) else np.nan
++        out["ctx_nd_knn_u_dev"][i] = cos_user[i] - out["ctx_nd_knn_u"][i]
++        out["ctx_nd_knn_h_dev"][i] = max_hist[i] - out["ctx_nd_knn_h"][i]
++
++    def run_hard(Hm: np.ndarray) -> dict[str, np.ndarray]:
++        nk = len(Hm)
++        res = {k: np.full(m, np.nan, np.float32) for k in ("top1w", "rrw", "bestrk", "margin", "soft05")}
++        if nk == 0:
++            return res
++        Sh = V @ Hm.T
++        for i in range(m):
++            if not ok[i]:
++                Sh[i, :] = -9.0
++        top1w = np.zeros(m)
++        rrw = np.zeros(m)
++        s05 = np.zeros(m)
++        wsum = 0.0
++        R = np.zeros((m, nk), np.int32)
++        best_other = np.zeros((m, nk), np.float32)
++        for j in range(nk):
++            w = 0.85 ** j
++            wsum += w
++            col = Sh[:, j]
++            o = np.argsort(-col, kind="stable")
++            for r in range(m):
++                R[o[r], j] = r
++            b1 = col[o[0]]
++            b2 = col[o[1]] if m > 1 else -9.0
++            for i in range(m):
++                best_other[i, j] = b2 if i == o[0] else b1
++            top1w[o[0]] += w
++            for i in range(m):
++                rrw[i] += w / (1.0 + R[i, j])
++            z05 = sum(math.exp((col[i] - b1) / 0.05) for i in range(m) if ok[i])
++            for i in range(m):
++                if ok[i]:
++                    s05[i] += w * math.exp((col[i] - b1) / 0.05) / z05
++        for i in range(m):
++            if not ok[i]:
++                continue
++            jb = int(np.argmax(Sh[i]))
++            res["top1w"][i] = top1w[i] / wsum
++            res["rrw"][i] = rrw[i] / wsum
++            res["bestrk"][i] = R[i, jb] / (m - 1) if m > 1 else 0.0
++            res["margin"][i] = Sh[i, jb] - best_other[i, jb]
++            res["soft05"][i] = s05[i] / wsum * m
++        return res
++
++    hr_all = run_hard(H32)
++    for k, v in hr_all.items():
++        out[f"ctx_hn_{k}"] = v
++    out["ctx_hn_e1_rrw"] = run_hard(H32_e1)["rrw"]
++
++    def run_soft(Hm: np.ndarray, decay: float, tau: float) -> tuple[np.ndarray, np.ndarray]:
++        nk = len(Hm)
++        if nk == 0 or not ok.any():
++            return np.full(m, np.nan, np.float32), np.full(m, np.nan, np.float32)
++        Sh = V @ Hm.T
++        mass = np.zeros(m)
++        mut = np.zeros(m)
++        nearest = np.argmax(Sh, axis=1)
++        wsum = 0.0
++        for j in range(nk):
++            w = decay ** j
++            wsum += w
++            b1 = max(Sh[i, j] for i in range(m) if ok[i])
++            ib = max((i for i in range(m) if ok[i]), key=lambda i: Sh[i, j])
++            z = sum(math.exp((Sh[i, j] - b1) / tau) for i in range(m) if ok[i])
++            for i in range(m):
++                if ok[i]:
++                    mass[i] += w * math.exp((Sh[i, j] - b1) / tau) / z
++            if nearest[ib] == j:
++                mut[ib] += w
++        om = np.where(ok, mass / wsum * m, np.nan).astype(np.float32)
++        omu = np.where(ok, mut / wsum, np.nan).astype(np.float32)
++        return om, omu
++
++    out["ctx_hs_t10"], out["ctx_hs_mutual"] = run_soft(H32, 0.85, 0.10)
++    out["ctx_hs_k128"], _ = run_soft(H128, 0.95, 0.05)
++    out["ctx_hs_e1"], _ = run_soft(H32_e1, 0.85, 0.05)
++    return {k: np.nan_to_num(np.clip(v, -10.0, 10.0), nan=0.0).astype(np.float32) for k, v in out.items()}
++
++
++def test_recompute_feed_context_matches_reference():
++    view = load_recipe("full").view
++    batch = _make_synthetic_batch("full", sizes=(18, 22, 11, 25), hist_lengths=(40, 12, 0, 150), seed=7)
++    recomputed = recompute_feed_context(batch, view)
++    assert torch.isfinite(recomputed).all()
++    col_idx = {c.file: i for i, c in enumerate(view.columns)}
++
++    for b in range(batch.candidate_mask.shape[0]):
++        m = int(batch.candidate_mask[b].sum())
++        ref = _reference_feed_context_for_feed(batch, b)
++        for name, expected in ref.items():
++            got = recomputed[b, :m, col_idx[name]].numpy()
++            np.testing.assert_allclose(got, expected, atol=2e-4, err_msg=f"feed={b} col={name}")
++
++
++def test_subsample_batch_uniform_drops_positives_and_recomputes_context():
++    view = load_recipe("full").view
++    batch = _make_synthetic_batch("full", sizes=(24, 30, 28, 26), hist_lengths=(32, 20, 16, 48), seed=42)
++    orig_inputs = batch.inputs.clone()
++
++    # Over 64 draws, positives must be dropped roughly (1 - keep_frac) of the time (never forced-kept)
++    gen = torch.Generator().manual_seed(99)
++    n_zero_click_feeds = 0
++    total_feeds = 0
++    last_sub = None
++    for _ in range(16):
++        sub, applied = subsample_batch(batch, view, fm_prob=1.0, keep_min=0.35, keep_max=0.85, k_min=5, generator=gen)
++        assert applied.all()
++        sizes_sub = sub.candidate_mask.sum(dim=1)
++        assert (sizes_sub >= 5).all()
++        assert torch.equal(sub.feed_size, sizes_sub)
++        assert (sizes_sub <= batch.candidate_mask.sum(dim=1)).all()
++        # Prefix mask invariant and zeroed target on padding
++        M_sub = sub.candidate_mask.shape[1]
++        slot = torch.arange(M_sub)[None, :]
++        assert torch.equal(sub.candidate_mask, slot < sizes_sub[:, None])
++        assert (sub.target[~sub.candidate_mask] == 0).all()
++
++        n_zero_click_feeds += int((sub.target.sum(dim=1) == 0).sum().item())
++        total_feeds += sub.candidate_mask.shape[0]
++        last_sub = sub
++
++    # Input batch must remain unmutated
++    assert torch.equal(batch.inputs, orig_inputs)
++    # With keep_frac ~ U(0.35, 0.85) and 1 positive per feed, expected drop rate is ~40%
++    assert 0.15 < n_zero_click_feeds / total_feeds < 0.70
++
++    # Recomputed context on sub_batch must match calling recompute_feed_context directly
++    assert last_sub is not None
++    expected_ctx = recompute_feed_context(last_sub, view)
++    assert torch.equal(last_sub.inputs, expected_ctx)
++
++
++def test_clean_fm_loss_zero_clicks_pure_kl_and_no_nan():
++    B, M = 4, 10
++    mask = torch.ones(B, M, dtype=torch.bool)
++    mask[0, 6:] = False
++    mask[2, 8:] = False
++
++    student = torch.randn(B, M, requires_grad=True)
++    teacher = torch.randn(B, M)
++    clicks_zero = torch.zeros(B, M)
++
++    # All feeds have sum(y_sub) == 0 -> pure KL(softmax(t_sub) || softmax(s_sub))
++    loss_zero = clean_fm_loss(student, teacher, clicks_zero, mask, max_feeds=B, teacher_weight=0.5)
++    assert torch.isfinite(loss_zero) and loss_zero.item() >= 0.0
++
++    # Exact parity against explicit KL on valid candidates
++    t_masked = teacher.masked_fill(~mask, -1e4)
++    s_masked = student.detach().masked_fill(~mask, -1e4)
++    p_t = torch.softmax(t_masked, dim=1) * mask
++    kl_expected = torch.where(
++        mask,
++        p_t * (torch.log_softmax(t_masked, dim=1) - torch.log_softmax(s_masked, dim=1)),
++        torch.zeros_like(t_masked),
++    ).sum() / B
++    assert torch.allclose(loss_zero, kl_expected, atol=1e-6)
++
++    # Identical logits -> KL == 0
++    loss_id = clean_fm_loss(teacher, teacher, clicks_zero, mask, max_feeds=B)
++    assert loss_id.item() == pytest.approx(0.0, abs=1e-6)
++
++    loss_zero.backward()
++    assert student.grad is not None and torch.isfinite(student.grad).all()
++    assert (student.grad[~mask] == 0).all()
++
++    # Mixed batch: feed 0 & 1 have clicks (0.5 CE + 0.5 KL), feed 2 & 3 have 0 clicks (1.0 KL)
++    clicks_mixed = torch.zeros(B, M)
++    clicks_mixed[0, 1] = 1.0
++    clicks_mixed[1, 0] = 1.0
++    clicks_mixed[1, 4] = 1.0  # multi-click
++    student2 = student.detach().clone().requires_grad_(True)
++    loss_mixed = clean_fm_loss(student2, teacher, clicks_mixed, mask, max_feeds=B, teacher_weight=0.5)
++    assert torch.isfinite(loss_mixed)
++    loss_mixed.backward()
++    assert student2.grad is not None and torch.isfinite(student2.grad).all()
++
++
++@pytest.mark.parametrize("view_name", ["full", "popularity_light"])
++def test_clean_fm_step_teacher_student_input_parity_and_finite_grads(view_name: str):
++    config = RankerConfig(view=load_recipe(view_name).view, d_model=32)
++    torch.manual_seed(10)
++    teacher_model = Ranker(config)
++    torch.manual_seed(11)
++    student_model = Ranker(config)
++    frozen_teacher = FrozenTeacher(teacher_model)
++
++    # Build a batch with 1 positive per feed and seed FM so at least one feed drops its positive
++    batch = _make_synthetic_batch(view_name, sizes=(20, 22, 18, 24), hist_lengths=(24, 16, 12, 30), seed=55)
++    fm_cfg = FMConfig(fm_prob=1.0, keep_min=0.35, keep_max=0.60, k_min=5, teacher_weight=0.5)
++
++    gen = torch.Generator().manual_seed(1234)
++    found_zero_click_subfeed = False
++    for _ in range(5):
++        loss, sub_batch, applied = clean_fm_step_loss(
++            student_model,
++            frozen_teacher,
++            batch,
++            fm_cfg,
++            max_feeds=4,
++            position_loss_weight=0.5,
++            generator=gen,
++        )
++        assert applied.all()
++        assert torch.isfinite(loss)
++        if (sub_batch.target.sum(dim=1) == 0).any():
++            found_zero_click_subfeed = True
++
++        # Student and teacher see the exact same recomputed sub-list inputs and dense features
++        with torch.no_grad():
++            d_stud = student_model.dense_features(sub_batch)
++            d_teach = teacher_model.dense_features(sub_batch)
++            assert torch.equal(d_stud, d_teach)
++            assert torch.equal(sub_batch.inputs, recompute_feed_context(sub_batch, config.view))
++
++        opts = build_optimizers(student_model, learning_rate=1e-3, weight_decay=0.02)
++        for opt in opts:
++            opt.zero_grad(set_to_none=True)
++        loss.backward()
++
++        # Teacher stays strictly frozen (no gradients)
++        assert all(p.grad is None for p in teacher_model.parameters())
++        # Student gradients are all finite and non-trivial
++        grad_norms = [p.grad.norm().item() for p in student_model.parameters() if p.grad is not None]
++        assert len(grad_norms) > 0
++        assert all(math.isfinite(g) for g in grad_norms)
++        assert sum(grad_norms) > 0.0
++        for opt in opts:
++            opt.step()
++
++    assert found_zero_click_subfeed
++
++
++def test_subsample_prob_zero_is_noop():
++    view = load_recipe("full").view
++    batch = _make_synthetic_batch("full", sizes=(12, 14), hist_lengths=(8, 8), seed=3)
++    sub, applied = subsample_batch(batch, view, fm_prob=0.0)
++    assert sub is batch
++    assert not applied.any()
++
++
++def test_clean_fm_step_all_zero_clicks_subbatch_and_train_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    if importlib.util.find_spec("numba") is None:
++        monkeypatch.setitem(sys.modules, "numba", types.ModuleType("numba"))
++    from avito_ranker.training.train import TrainingRecipe, training_loss
++
++    recipe_base = TrainingRecipe.read(RECIPE_DIR / "student_wide.toml")
++    assert recipe_base.fm_prob == 0.0
++    assert "fm_prob" not in recipe_base.settings()
++
++    config = RankerConfig(view=load_recipe("full").view, d_model=32)
++    torch.manual_seed(20)
++    teacher_model = Ranker(config)
++    torch.manual_seed(21)
++    student_model = Ranker(config)
++    frozen_teacher = FrozenTeacher(teacher_model)
++
++    # Batch where 100% of feeds end up with sum(y_sub) == 0 (all positives dropped)
++    batch = _make_synthetic_batch("full", sizes=(18, 20, 16, 22), hist_lengths=(24, 16, 12, 20),
++                                  seed=77, all_zero_clicks=True)
++    fm_cfg = FMConfig(fm_prob=1.0, keep_min=0.35, keep_max=0.85, k_min=5, teacher_weight=0.5)
++    loss, sub_batch, applied = clean_fm_step_loss(
++        student_model, frozen_teacher, batch, fm_cfg, max_feeds=4,
++        generator=torch.Generator().manual_seed(55),
++    )
++    assert applied.all()
++    assert (sub_batch.target.sum(dim=1) == 0).all()
++    assert torch.isfinite(loss) and loss.item() > 0.0
++
++    loss.backward()
++    grad_norms = [p.grad.norm().item() for p in student_model.parameters() if p.grad is not None]
++    assert all(math.isfinite(g) for g in grad_norms) and sum(grad_norms) > 0.0
++
++    # Also verify training_loss() integration in train.py and TOML [function_matching] parsing
++    ckpt_file = tmp_path / "t.pt"
++    torch.save({"format": "dummy"}, ckpt_file)
++    fm_toml = tmp_path / "fm_recipe.toml"
++    fm_toml.write_text(
++        (RECIPE_DIR / "student_wide.toml").read_text()
++        + f'\n[function_matching]\nprob = 1.0\nkeep_min = 0.35\nkeep_max = 0.85\nk_min = 5\nteacher_checkpoints = ["{ckpt_file.as_posix()}"]\n'
++    )
++    fm_recipe = TrainingRecipe.read(fm_toml)
++    assert fm_recipe.fm_prob == 1.0 and "fm_prob" in fm_recipe.settings()
++    fm_recipe_small = TrainingRecipe(**{**fm_recipe.__dict__, "model": config, "max_feeds": 4})
++    student_model.zero_grad(set_to_none=True)
++    exploration = torch.zeros(4, dtype=torch.float32)
++    t_loss = training_loss(
++        student_model, batch, fm_recipe_small, teacher=None, exploration=exploration,
++        position_loss_weight=0.1, online_teacher=frozen_teacher,
++        fm_generator=torch.Generator().manual_seed(99),
++    )
++    assert torch.isfinite(t_loss)
++    t_loss.backward()
++    assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in student_model.parameters())
++
++
++def test_subsample_batch_gathers_candidate_covis_and_runs_t2_t4_combined():
++    view = load_recipe("full").view
++    batch = _make_synthetic_batch("full", sizes=(18, 22, 16, 20), hist_lengths=(24, 16, 12, 20), seed=61)
++    B, M = batch.candidate_mask.shape
++    K = batch.history_mask.shape[1]
++    cand_row = torch.arange(B * M, dtype=torch.long).reshape(B, M)
++    covis = (cand_row.float() + 1.0) * batch.candidate_mask.float()
++    hist_item_id = torch.arange(K, dtype=torch.long)[None, :].expand(B, K).clone()
++    lag = torch.tensor([math.log1p(5.0), 0.0, 1.0], dtype=torch.float32)[None, None, :].expand(B, M, 3).clone()
++    batch = replace(batch, candidate_row=cand_row, candidate_covis=covis, history_item_id=hist_item_id, lag_features=lag)
++
++    sub, applied = subsample_batch(
++        batch, view, fm_prob=1.0, keep_min=0.4, keep_max=0.7, k_min=5,
++        generator=torch.Generator().manual_seed(7),
++    )
++    assert applied.all()
++    assert sub.candidate_covis is not None
++    assert sub.candidate_covis.shape == sub.candidate_mask.shape
++    expected_covis = (sub.candidate_row.float() + 1.0) * sub.candidate_mask.float()
++    assert torch.equal(sub.candidate_covis, expected_covis)
++    assert sub.history_item_id is not None and sub.history_item_id.shape == (B, K)
++    assert sub.lag_features is not None and sub.lag_features.shape == (*sub.candidate_mask.shape, 3)
++
++    cfg = RankerConfig(
++        view=view,
++        d_model=32,
++        use_dual_stream_ret=True,
++        use_peerslate=True,
++        use_peerslate_edge_bias=True,
++        use_lag_cond=True,
++    )
++    torch.manual_seed(1)
++    teacher = Ranker(cfg)
++    torch.manual_seed(2)
++    student = Ranker(cfg)
++    loss, _, _ = clean_fm_step_loss(
++        student, FrozenTeacher(teacher), batch,
++        FMConfig(fm_prob=1.0, keep_min=0.4, keep_max=0.7, k_min=5),
++        max_feeds=4, generator=torch.Generator().manual_seed(13),
++    )
++    assert torch.isfinite(loss)
++    loss.backward()
++    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in student.parameters())
++
++    # Combined Track 2 + LagCond zero-init parity in fp32 and bf16
++    cfg_t2 = RankerConfig(view=view, d_model=32, use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    cfg_t2_lag = cfg_t2.with_lag_cond(True)
++    torch.manual_seed(5)
++    m_base = Ranker(cfg_t2).eval()
++    m_lag = Ranker(cfg_t2_lag).eval()
++    m_lag.load_state_dict(m_base.state_dict(), strict=False)
++    with torch.no_grad():
++        for dtype in (torch.float32, torch.bfloat16):
++            with torch.autocast("cpu", dtype=dtype, enabled=(dtype == torch.bfloat16)):
++                s_base = m_base(batch)
++                s_lag = m_lag(batch)
++            assert (s_base - s_lag).abs().max().item() == 0.0
++
++
++def test_run_steps_calls_six_arg_training_loss_when_online_teacher_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    if importlib.util.find_spec("numba") is None:
++        monkeypatch.setitem(sys.modules, "numba", types.ModuleType("numba"))
++    from avito_ranker.training import train as train_mod
++
++    config = RankerConfig(view=load_recipe("full").view, d_model=16)
++    base_recipe = train_mod.TrainingRecipe.read(RECIPE_DIR / "student_wide.toml")
++    recipe = replace(base_recipe, model=config, epochs=1.0, max_feeds=4, holdout_feeds=0, eval_every=100)
++    batch = _make_synthetic_batch("full", sizes=(8, 8), hist_lengths=(4, 4), seed=5)
++    model = Ranker(config)
++    calls: list[int] = []
++
++    def _six_arg_pk_loss(m, b, r, teacher, exploration, weight):
++        calls.append(6)
++        return (m(b) * b.candidate_mask.float()).sum() * 0.0 + sum(p.sum() * 0.0 for p in m.parameters())
++
++    class _DummyTrain:
++        def gather(self, feeds, with_positions=True):
++            return batch
++
++    class _DummyExplorer:
++        used = 0
++
++        def replaces(self):
++            return False
++
++    class _DummySchedule:
++        def learning_rate(self, step):
++            return 1e-3
++
++        def in_cooldown(self, step):
++            return False
++
++    monkeypatch.setattr(train_mod, "training_loss", _six_arg_pk_loss)
++    monkeypatch.setattr(train_mod, "validation_ndcg", lambda m, v: (np.zeros(2, dtype=np.float32), 0.5))
++    log = train_mod.RunLog(tmp_path / "run.log")
++    run = train_mod.Run(
++        model=model,
++        train=_DummyTrain(),
++        val=None,
++        plan=train_mod.RunPlan(
++            exploration=np.zeros(2),
++            feeds=np.arange(2),
++            holdout=None,
++            steps_per_epoch=1,
++            plan=[np.arange(2)],
++        ),
++        holdout_rows=None,
++        exploration=torch.zeros(2),
++        optimizers=build_optimizers(model, learning_rate=1e-3, weight_decay=0.0),
++        schedule=_DummySchedule(),
++        teacher=None,
++        explorer=_DummyExplorer(),
++        online_teacher=None,
++        fm_generator=None,
++    )
++    _, _, summary = train_mod._run_steps(run, recipe, log)
++    assert calls == [6]
++    assert summary["val_ndcg"] == 0.5
+diff --git a/tests/test_lag_cond.py b/tests/test_lag_cond.py
+new file mode 100644
+index 0000000..6896e8d
+--- /dev/null
++++ b/tests/test_lag_cond.py
+@@ -0,0 +1,363 @@
++"""Tests for Track 4 LagCond FiLM adapter and as-of multi-lag design generator."""
++from __future__ import annotations
++
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import numpy as np
++import polars as pl
++import pytest
++import torch
++from avito_ranker.features.build_lag_asof_design import (
++    SECONDS_PER_DAY,
++    build_lag_asof_design,
++    encode_lag_cond_numpy,
++)
++from avito_ranker.model import (
++    LAG_INF_DAYS,
++    Ranker,
++    RankerConfig,
++    build_ranker,
++    encode_lag_features,
++    load_recipe,
++    read_checkpoint,
++    save_checkpoint,
++)
++from avito_ranker.training.loss import listwise_loss
++from avito_ranker.training.optim import build_optimizers
++from test_clean_function_matching import _make_synthetic_batch
++
++
++def test_lag_cond_zero_init_parity_and_step0_gradients(tmp_path: Path):
++    base_cfg = RankerConfig(view=load_recipe("popularity_light").view, d_model=32, use_lag_cond=False)
++    lag_cfg = base_cfg.with_lag_cond(True)
++    assert RankerConfig.from_dict(base_cfg.to_dict()) == base_cfg
++    assert RankerConfig.from_dict(lag_cfg.to_dict()) == lag_cfg
++    assert "use_lag_cond" not in base_cfg.to_dict()["model"]
++    assert lag_cfg.to_dict()["model"]["use_lag_cond"] is True
++
++    torch.manual_seed(951)
++    plain = Ranker(base_cfg).eval()
++    torch.manual_seed(951)
++    lagm = Ranker(lag_cfg).eval()
++
++    # Shared base weights must be bit-identical
++    plain_sd = plain.state_dict()
++    lag_sd = lagm.state_dict()
++    for key, val in plain_sd.items():
++        assert torch.equal(val, lag_sd[key]), f"weight mismatch for {key}"
++    assert any(k.startswith("lag_cond.") for k in lag_sd.keys() - plain_sd.keys())
++
++    batch = _make_synthetic_batch("popularity_light", sizes=(14, 18, 12, 20), hist_lengths=(16, 8, 4, 24), seed=21)
++    # Missing lag_features must raise explicitly when use_lag_cond=True
++    with pytest.raises(ValueError, match="LagCond"):
++        lagm(batch)
++
++    # Encode mixed lags including L = inf (finite code LAG_INF_DAYS)
++    lag_days = torch.tensor([1.0, 5.0, 12.0, float("inf")])
++    is_inf = torch.tensor([False, False, False, True])
++    valid_cov = torch.tensor([1.0, 0.75, 0.25, 0.0])
++    lag_feats = encode_lag_features(lag_days, is_inf, valid_cov)
++    assert lag_feats.shape == (4, 3) and torch.isfinite(lag_feats).all()
++    assert lag_feats[3, 0].item() == pytest.approx(np.log1p(LAG_INF_DAYS), rel=1e-6)
++    assert lag_feats[3, 1].item() == 1.0 and lag_feats[3, 2].item() == 0.0
++
++    batch.lag_features = lag_feats
++    with torch.no_grad():
++        s_plain = plain(batch)
++        s_lag = lagm(batch)
++        assert float((s_plain - s_lag).abs().max().item()) < 1e-6
++        assert torch.equal(s_plain, s_lag)
++
++        with torch.autocast("cpu", dtype=torch.bfloat16):
++            s_plain_bf16 = plain(batch)
++            s_lag_bf16 = lagm(batch)
++            assert float((s_plain_bf16 - s_lag_bf16).abs().max().item()) < 1e-6
++
++    # Checkpoint round-trip preserves use_lag_cond and parameters
++    ckpt_path = tmp_path / "lag_model.pt"
++    save_checkpoint(ckpt_path, lagm, step=0)
++    restored = build_ranker(read_checkpoint(ckpt_path)).eval()
++    assert restored.config.use_lag_cond is True
++    with torch.no_grad():
++        assert torch.equal(restored(batch), s_lag)
++
++    # Step-0 gradients must be finite and non-zero on LagCondFiLM, and optimizer step must modulate predictions
++    lagm.train()
++    opts = build_optimizers(lagm, learning_rate=1e-2, weight_decay=0.0)
++    for opt in opts:
++        opt.zero_grad(set_to_none=True)
++    scores, pos_scores = lagm(batch, with_position_scores=True)
++    loss = listwise_loss(scores, batch.target, batch.candidate_mask, max_feeds=4) + 0.1 * pos_scores.pow(2).mean()
++    loss.backward()
++
++    assert lagm.lag_cond is not None
++    out_w_grad = lagm.lag_cond.net[2].weight.grad
++    out_b_grad = lagm.lag_cond.net[2].bias.grad
++    assert out_w_grad is not None and torch.isfinite(out_w_grad).all() and out_w_grad.abs().sum().item() > 0.0
++    assert out_b_grad is not None and torch.isfinite(out_b_grad).all() and out_b_grad.abs().sum().item() > 0.0
++    for p in lagm.parameters():
++        if p.grad is not None:
++            assert torch.isfinite(p.grad).all()
++
++    for opt in opts:
++        opt.step()
++
++    # After updating weights, lag_cond responds differently to L=1 vs L=inf
++    lagm.eval()
++    with torch.no_grad():
++        batch_l1 = batch
++        batch_l1.lag_features = encode_lag_features(torch.full((4,), 1.0), torch.zeros(4, dtype=torch.bool), torch.ones(4))
++        out_l1 = lagm(batch_l1)
++        batch_l1.lag_features = encode_lag_features(torch.full((4,), float("inf")), torch.ones(4, dtype=torch.bool), torch.zeros(4))
++        out_linf = lagm(batch_l1)
++        assert float((out_l1 - out_linf).abs().max().item()) > 1e-6
++
++
++def _write_synthetic_shard(path: Path, rows: list[dict]) -> None:
++    pl.DataFrame(rows).write_parquet(path)
++
++
++def test_build_lag_asof_design_strictly_causal_boundary_and_windows(tmp_path: Path):
++    base_ts = 1_700_000_000 + 20 * SECONDS_PER_DAY
++    shards_dir = tmp_path / "shards"
++    shards_dir.mkdir()
++
++    # Feed timestamps spanning days 0..20 with exact boundary events around query feed_ts = base_ts.
++    # For lag L=1 (window [base - 5d, base - 1d)), boundary is base - 1d and base - 5d.
++    # For lag L=5 (window [base - 9d, base - 5d)), boundary is base - 5d and base - 9d.
++    # Item 101: impression exactly at base - 1*86400 (MUST BE EXCLUDED from L=1: strict <)
++    # Item 102: impression at base - 1*86400 - 1 (MUST BE INCLUDED in L=1)
++    # Item 103: impression at base - 5*86400 (MUST BE INCLUDED in L=1 [lower bound >=], EXCLUDED from L=5 [strict <])
++    # Item 104: impression at base - 5*86400 - 1 (MUST BE EXCLUDED from L=1, INCLUDED in L=5)
++    # Item 105: history event_type=1 at base - 9*86400 - 1 (INCLUDED in L=9 only, not L=5)
++    # Item 106: impression at base - 12*86400 - 10 (INCLUDED in L=12 only)
++    # Item 107: future/same-day impression at base - 100 and base + 500 (NEVER in any window)
++    # Also place rows unsorted across 2 shards to verify global time sorting!
++    shard0_rows = [
++        {
++            "feed_id": 10,
++            "timestamp": base_ts - 1 * SECONDS_PER_DAY,
++            "user_id": 1,
++            "item_id": [101],
++            "history__item_id": [101],
++            "history__event_type": [1],
++        },
++        {
++            "feed_id": 20,
++            "timestamp": base_ts - 5 * SECONDS_PER_DAY,
++            "user_id": 2,
++            "item_id": [103],
++            "history__item_id": [],
++            "history__event_type": [],
++        },
++        {
++            "feed_id": 30,
++            "timestamp": base_ts - 9 * SECONDS_PER_DAY - 1,
++            "user_id": 3,
++            "item_id": [999],
++            "history__item_id": [105, 105],
++            "history__event_type": [1, 2],
++        },
++        {
++            # Query feed on day 20 containing all test items
++            "feed_id": 900,
++            "timestamp": base_ts,
++            "user_id": 99,
++            "item_id": [101, 102, 103, 104, 105, 106, 107],
++            "history__item_id": [101],
++            "history__event_type": [1],
++        },
++    ]
++    shard1_rows = [
++        {
++            "feed_id": 11,
++            "timestamp": base_ts - 1 * SECONDS_PER_DAY - 1,
++            "user_id": 4,
++            "item_id": [102, 102],
++            "history__item_id": [102],
++            "history__event_type": [3],
++        },
++        {
++            "feed_id": 21,
++            "timestamp": base_ts - 5 * SECONDS_PER_DAY - 1,
++            "user_id": 5,
++            "item_id": [104],
++            "history__item_id": [104],
++            "history__event_type": [1],
++        },
++        {
++            "feed_id": 40,
++            "timestamp": base_ts - 12 * SECONDS_PER_DAY - 10,
++            "user_id": 6,
++            "item_id": [106],
++            "history__item_id": [],
++            "history__event_type": [],
++        },
++        {
++            # Earliest corpus anchor at base - 20d so all 4 windows at base_ts have full 4d coverage
++            "feed_id": 1,
++            "timestamp": base_ts - 20 * SECONDS_PER_DAY,
++            "user_id": 7,
++            "item_id": [999],
++            "history__item_id": [],
++            "history__event_type": [],
++        },
++        {
++            "feed_id": 901,
++            "timestamp": base_ts - 100,
++            "user_id": 8,
++            "item_id": [107],
++            "history__item_id": [107],
++            "history__event_type": [1],
++        },
++    ]
++    _write_synthetic_shard(shards_dir / "part_000.parquet", shard0_rows)
++    _write_synthetic_shard(shards_dir / "part_001.parquet", shard1_rows)
++
++    out_dir = tmp_path / "lag_out"
++    summary = build_lag_asof_design(
++        corpus_shards=shards_dir,
++        out_dir=out_dir,
++        lags=(1, 5, 9, 12),
++        window_days=4,
++        with_event_types=True,
++    )
++    assert summary.n_corpus_feeds == 9
++    assert summary.n_query_feeds == 9
++    assert summary.lags == (1, 5, 9, 12)
++
++    feed_df = pl.read_parquet(summary.feed_table_path)
++    assert feed_df["feed_id"].to_list() == [1, 40, 30, 21, 20, 11, 10, 901, 900]
++    q_row_idx = feed_df["feed_id"].to_list().index(900)
++    q_off = int(feed_df["cand_off"][q_row_idx])
++    q_m = int(feed_df["M"][q_row_idx])
++    assert q_m == 7
++
++    # Check earliest feed_id=1: all windows are strictly before corpus_ts_min -> is_inf == 1.0, valid_cov == 0.0
++    for lag in (1, 5, 9, 12):
++        assert feed_df[f"lag{lag}_window_cov"][0] == pytest.approx(0.0)
++        assert feed_df[f"lag{lag}_is_inf"][0] == pytest.approx(1.0)
++        assert feed_df[f"lag{lag}_window_cov"][q_row_idx] == pytest.approx(1.0)
++        assert feed_df[f"lag{lag}_is_inf"][q_row_idx] == pytest.approx(0.0)
++
++    # Verify exact boundary counts for feed 900 (items [101, 102, 103, 104, 105, 106, 107])
++    imp_l1 = np.load(out_dir / "lag_1" / "imp_cnt_L1.npy")[q_off:q_off + q_m]
++    hist_l1 = np.load(out_dir / "lag_1" / "hist_cnt_L1.npy")[q_off:q_off + q_m]
++    miss_l1 = np.load(out_dir / "lag_1" / "missing_L1.npy")[q_off:q_off + q_m]
++    # 101 excluded (ts == base - 1d), 102 included (2 imp, 1 hist), 103 included (1 imp, 0 hist), 104..107 excluded
++    np.testing.assert_array_equal(imp_l1, [0, 2, 1, 0, 0, 0, 0])
++    np.testing.assert_array_equal(hist_l1, [0, 1, 0, 0, 0, 0, 0])
++    np.testing.assert_array_equal(miss_l1, [1, 0, 0, 1, 1, 1, 1])
++
++    imp_l5 = np.load(out_dir / "lag_5" / "imp_cnt_L5.npy")[q_off:q_off + q_m]
++    hist_l5 = np.load(out_dir / "lag_5" / "hist_cnt_L5.npy")[q_off:q_off + q_m]
++    hist_l5_et1 = np.load(out_dir / "lag_5" / "hist_et1_cnt_L5.npy")[q_off:q_off + q_m]
++    # 103 excluded (ts == base - 5d), 104 included (1 imp, 1 et1 hist)
++    np.testing.assert_array_equal(imp_l5, [0, 0, 0, 1, 0, 0, 0])
++    np.testing.assert_array_equal(hist_l5, [0, 0, 0, 1, 0, 0, 0])
++    np.testing.assert_array_equal(hist_l5_et1, [0, 0, 0, 1, 0, 0, 0])
++
++    hist_l9 = np.load(out_dir / "lag_9" / "hist_cnt_L9.npy")[q_off:q_off + q_m]
++    hist_l9_et1 = np.load(out_dir / "lag_9" / "hist_et1_cnt_L9.npy")[q_off:q_off + q_m]
++    hist_l9_et2 = np.load(out_dir / "lag_9" / "hist_et2_cnt_L9.npy")[q_off:q_off + q_m]
++    np.testing.assert_array_equal(hist_l9, [0, 0, 0, 0, 2, 0, 0])
++    np.testing.assert_array_equal(hist_l9_et1, [0, 0, 0, 0, 1, 0, 0])
++    np.testing.assert_array_equal(hist_l9_et2, [0, 0, 0, 0, 1, 0, 0])
++
++    imp_l12 = np.load(out_dir / "lag_12" / "imp_cnt_L12.npy")[q_off:q_off + q_m]
++    np.testing.assert_array_equal(imp_l12, [0, 0, 0, 0, 0, 1, 0])
++
++    # Check encoded LagCond tensor [n_feeds, 5, 3] and finite L=inf code
++    lag_cond = np.load(summary.feed_lag_cond_path)
++    assert lag_cond.shape == (9, 5, 3) and np.isfinite(lag_cond).all()
++    np.testing.assert_allclose(lag_cond[:, 4, 0], np.log1p(LAG_INF_DAYS), rtol=1e-6)
++    np.testing.assert_array_equal(lag_cond[:, 4, 1], np.ones(9, np.float32))
++    np.testing.assert_array_equal(lag_cond[:, 4, 2], np.zeros(9, np.float32))
++
++    # Verify CLI invocation works end-to-end
++    cli_out = tmp_path / "cli_out"
++    proc = subprocess.run(
++        [
++            sys.executable,
++            "-m",
++            "avito_ranker.features.build_lag_asof_design",
++            "--corpus-shards",
++            str(shards_dir),
++            "--out-dir",
++            str(cli_out),
++            "--lags",
++            "1,5,9,12",
++            "--window-days",
++            "4",
++        ],
++        capture_output=True,
++        text=True,
++        check=True,
++    )
++    cli_meta = json.loads(proc.stdout)
++    assert cli_meta["n_query_feeds"] == 9
++    assert (cli_out / "manifest.json").exists()
++    assert encode_lag_cond_numpy(np.array([np.inf]), np.array([True]), np.array([0.0])).shape == (1, 3)
++
++
++def test_build_lag_asof_design_separate_query_partial_cov_and_multibucket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    import avito_ranker.features.build_lag_asof_design as mod
++
++    # Force multi-bucket streaming path (bucket_target_feeds=2)
++    orig_build = mod._build_sorted_corpus_memmap
++    monkeypatch.setattr(
++        mod,
++        "_build_sorted_corpus_memmap",
++        lambda *args, **kwargs: orig_build(*args, bucket_target_feeds=2, **kwargs),
++    )
++
++    t0 = 1_700_000_000
++    corpus_dir = tmp_path / "corpus"
++    query_dir = tmp_path / "query"
++    corpus_dir.mkdir()
++    query_dir.mkdir()
++
++    # Corpus covers [t0, t0 + 10d]
++    _write_synthetic_shard(corpus_dir / "c0.parquet", [
++        {"feed_id": 1, "timestamp": t0, "user_id": 1, "item_id": [501], "history__item_id": []},
++        {"feed_id": 2, "timestamp": t0 + 5 * SECONDS_PER_DAY, "user_id": 2, "item_id": [502], "history__item_id": [501]},
++        {"feed_id": 3, "timestamp": t0 + 8 * SECONDS_PER_DAY, "user_id": 3, "item_id": [501, 503], "history__item_id": []},
++        {"feed_id": 4, "timestamp": t0 + 10 * SECONDS_PER_DAY, "user_id": 4, "item_id": [504], "history__item_id": []},
++    ])
++    # Query at t0 + 3d (L=1 window [t0-2d, t0+2d): 2 days of 4d covered -> window_cov = 0.5; L=5 window has 0.0)
++    # Query at t0 + 13d (L=1 window [t0+8d, t0+12d): [t0+8d, t0+10d] = 2d+1s -> ~0.5 cov)
++    _write_synthetic_shard(query_dir / "q0.parquet", [
++        {"feed_id": 100, "timestamp": t0 + 3 * SECONDS_PER_DAY, "user_id": 10, "item_id": [501, 502], "history__item_id": []},
++        {"feed_id": 101, "timestamp": t0 + 13 * SECONDS_PER_DAY, "user_id": 11, "item_id": [501, 503, 504], "history__item_id": []},
++    ])
++
++    out_dir = tmp_path / "sep_out"
++    build_lag_asof_design(corpus_shards=corpus_dir, query_shards=query_dir, out_dir=out_dir, lags=(1, 5, 9, 12))
++
++    fdf = pl.read_parquet(out_dir / "feed_lag_design.parquet")
++    assert fdf["feed_id"].to_list() == [100, 101]
++    assert fdf["lag1_window_cov"][0] == pytest.approx(0.5, abs=1e-4)
++    assert fdf["lag5_window_cov"][0] == pytest.approx(0.0)
++    assert fdf["lag5_is_inf"][0] == pytest.approx(1.0)
++    # At feed 100 (t0 + 3d), only feed 1 at t0 is in L=1 window [t0-2d, t0+2d) -> item 501 has 1 imp, 502 has 0
++    imp_l1 = np.load(out_dir / "lag_1" / "imp_cnt_L1.npy")
++    np.testing.assert_array_equal(imp_l1[:2], [1, 0])
++    # At feed 101 (t0 + 13d), L=1 window is [t0+8d, t0+12d): feeds 3 (8d) and 4 (10d) are in window -> 501=1, 503=1, 504=1
++    np.testing.assert_array_equal(imp_l1[2:], [1, 1, 1])
++
++    # Verify per-candidate [B, M, 3] LagCond features also work without error and keep parity at step 0
++    cfg = RankerConfig(view=load_recipe("popularity_light").view, d_model=32, use_lag_cond=True)
++    torch.manual_seed(5)
++    m_lag = Ranker(cfg).eval()
++    torch.manual_seed(5)
++    m_plain = Ranker(cfg.with_lag_cond(False)).eval()
++    b = _make_synthetic_batch("popularity_light", sizes=(10, 12), hist_lengths=(8, 8), seed=8)
++    B, M = b.candidate_mask.shape
++    b.lag_features = encode_lag_features(
++        torch.full((B, M), 5.0), torch.zeros(B, M, dtype=torch.bool), torch.full((B, M), 0.5)
++    )
++    with torch.no_grad():
++        assert torch.equal(m_lag(b), m_plain(b))
+diff --git a/tests/test_track2.py b/tests/test_track2.py
+new file mode 100644
+index 0000000..0989569
+--- /dev/null
++++ b/tests/test_track2.py
+@@ -0,0 +1,711 @@
++"""Unit, parity, permutation-equivariance, and 2-step gradient tests for Track 2
++(Dual-Stream MS-Ret + PeerSlate).
++"""
++from __future__ import annotations
++
++import copy
++from pathlib import Path
++
++import pytest
++import torch
++from avito_ranker.model import (
++    Batch,
++    Ranker,
++    RankerConfig,
++    build_ranker,
++    load_recipe,
++    read_checkpoint,
++    save_checkpoint,
++)
++from avito_ranker.model.blocks import (
++    CandidatePeerRetrieval,
++    HistoryRetrieval,
++    UniqueFunnelRetrieval,
++)
++from avito_ranker.model.config import N_CATEGORIES, N_EVENT_SOURCES, N_EVENT_TYPES
++from avito_ranker.training.loss import listwise_loss, production_order_loss
++from avito_ranker.training.optim import build_optimizers, muon_parameter_names
++
++
++def _make_synthetic_batch(
++    *,
++    feed_sizes: list[int],
++    m_padded: int,
++    history_lengths: list[int],
++    k_padded: int,
++    n_inputs: int,
++    seed: int = 0,
++    with_clones: bool = False,
++    with_history_dups: bool = True,
++    with_missing_emb: bool = True,
++    extreme_f1: bool = False,
++) -> Batch:
++    """Build a synthetic padded Batch with realistic edge cases."""
++    g = torch.Generator().manual_seed(seed)
++    B = len(feed_sizes)
++    assert all(1 <= m <= m_padded for m in feed_sizes)
++    assert all(0 <= h <= k_padded for h in history_lengths)
++
++    slot_m = torch.arange(m_padded)[None, :]
++    cand_mask = slot_m < torch.tensor(feed_sizes)[:, None]
++
++    cand_raw = torch.randn(B, m_padded, 128, generator=g) * 20.0
++    cand_no_emb = torch.zeros(B, m_padded, dtype=torch.bool)
++    if with_missing_emb:
++        for b, m in enumerate(feed_sizes):
++            if m >= 3:
++                cand_no_emb[b, 0] = True
++                cand_raw[b, 0] = 0.0
++                if m >= 10:
++                    cand_no_emb[b, m - 1] = True
++                    cand_raw[b, m - 1] = 0.0
++    cand_unit = cand_raw / cand_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++    cand_unit[cand_no_emb] = 0.0
++
++    cand_cat = torch.randint(0, N_CATEGORIES, (B, m_padded), generator=g)
++    cand_num = torch.randn(B, m_padded, 5, generator=g)
++    inputs = torch.randn(B, m_padded, n_inputs, generator=g)
++
++    if with_clones:
++        for b, m in enumerate(feed_sizes):
++            if m >= 5:
++                # Partial clones: same embedding & category, distinct f1..f5 / inputs
++                cand_raw[b, 2] = cand_raw[b, 1].clone()
++                cand_unit[b, 2] = cand_unit[b, 1].clone()
++                cand_no_emb[b, 2] = cand_no_emb[b, 1]
++                cand_cat[b, 2] = cand_cat[b, 1]
++                # Exact clone: identical in every feature
++                cand_raw[b, 4] = cand_raw[b, 3].clone()
++                cand_unit[b, 4] = cand_unit[b, 3].clone()
++                cand_no_emb[b, 4] = cand_no_emb[b, 3]
++                cand_cat[b, 4] = cand_cat[b, 3]
++                cand_num[b, 4] = cand_num[b, 3].clone()
++                inputs[b, 4] = inputs[b, 3].clone()
++
++    if extreme_f1:
++        for b, m in enumerate(feed_sizes):
++            if m >= 4:
++                cand_num[b, 1, 0] = -1e10
++                cand_num[b, 2, 0] = 1e10
++                cand_num[b, 3, 0] = float("nan")
++
++    # Repeat slot 0 in candidate padding (as SplitTensors.gather does)
++    for b, m in enumerate(feed_sizes):
++        if m < m_padded:
++            cand_raw[b, m:] = cand_raw[b, 0:1]
++            cand_unit[b, m:] = cand_unit[b, 0:1]
++            cand_no_emb[b, m:] = cand_no_emb[b, 0:1]
++            cand_cat[b, m:] = cand_cat[b, 0:1]
++            cand_num[b, m:] = cand_num[b, 0:1]
++            inputs[b, m:] = inputs[b, 0:1]
++
++    slot_k = torch.arange(k_padded)[None, :]
++    hist_mask = slot_k < torch.tensor(history_lengths)[:, None] if k_padded > 0 else torch.zeros(B, 0, dtype=torch.bool)
++    hist_raw = torch.randn(B, k_padded, 128, generator=g) * 20.0
++    hist_item_id = torch.randint(1, 500, (B, k_padded), generator=g)
++    hist_et = torch.randint(1, N_EVENT_TYPES + 1, (B, k_padded), generator=g)
++    hist_es = torch.randint(0, 31, (B, k_padded), generator=g)
++    hist_cat = torch.randint(0, N_CATEGORIES, (B, k_padded), generator=g)
++
++    if with_history_dups and k_padded >= 8:
++        for b, h in enumerate(history_lengths):
++            if h >= 6:
++                # Duplicate item_id at multiple hpos with different event_type / event_source
++                hist_item_id[b, 1] = 9001
++                hist_item_id[b, 3] = 9001
++                hist_item_id[b, 5] = 9001
++                hist_raw[b, 3] = hist_raw[b, 1].clone()
++                hist_raw[b, 5] = hist_raw[b, 1].clone()
++                hist_et[b, 1], hist_et[b, 3], hist_et[b, 5] = 1, 4, 9
++                hist_es[b, 1], hist_es[b, 3], hist_es[b, 5] = 2, 7, 15
++            if h >= 200:
++                hist_item_id[b, 180] = 9001
++                hist_raw[b, 180] = hist_raw[b, 1].clone()
++                hist_et[b, 180] = 10
++
++    hist_has_emb = hist_mask.clone()
++    if with_missing_emb and k_padded > 0:
++        for b, h in enumerate(history_lengths):
++            if h >= 4:
++                hist_has_emb[b, 2] = False
++                hist_raw[b, 2] = 0.0
++    hist_raw[~hist_mask] = 0.0
++    hist_unit = hist_raw / hist_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++    hist_unit[~hist_has_emb] = 0.0
++
++    user_raw = torch.randn(B, 128, generator=g) * 20.0
++    user_unit = user_raw / user_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++
++    target = torch.zeros(B, m_padded, dtype=torch.float32)
++    for b, m in enumerate(feed_sizes):
++        target[b, min(1, m - 1)] = 1.0
++    position = torch.arange(m_padded)[None, :].repeat(B, 1)
++
++    return Batch(
++        feed_index=torch.arange(B, dtype=torch.long),
++        feed_size=torch.tensor(feed_sizes, dtype=torch.long),
++        history_length=torch.tensor(history_lengths, dtype=torch.long),
++        is_anonymous=torch.zeros(B, dtype=torch.bool),
++        candidate_mask=cand_mask,
++        candidate_row=torch.arange(B * m_padded).view(B, m_padded),
++        candidate_embedding=cand_raw,
++        candidate_unit=cand_unit,
++        candidate_no_embedding=cand_no_emb,
++        candidate_category=cand_cat,
++        candidate_numeric=cand_num,
++        history_mask=hist_mask,
++        history_unit=hist_unit,
++        history_has_embedding=hist_has_emb,
++        history_category=hist_cat,
++        history_event_type=hist_et,
++        history_event_source=hist_es,
++        user_embedding=user_raw,
++        user_unit=user_unit,
++        inputs=inputs,
++        target=target,
++        position=position,
++        history_item_id=hist_item_id,
++    )
++
++
++def _clone_batch(batch: Batch) -> Batch:
++    return copy.deepcopy(batch)
++
++
++def _permute_batch_candidates(batch: Batch, perm: torch.Tensor) -> Batch:
++    """Permute candidate tensors along axis 1 according to ``perm`` [B, M]."""
++    b = _clone_batch(batch)
++    B, M = perm.shape
++    for name in (
++        "candidate_mask",
++        "candidate_row",
++        "candidate_embedding",
++        "candidate_unit",
++        "candidate_no_embedding",
++        "candidate_category",
++        "candidate_numeric",
++        "inputs",
++        "target",
++        "position",
++        "finetune_extras",
++        "candidate_covis",
++    ):
++        val = getattr(b, name)
++        if val is None:
++            continue
++        idx = perm.view(B, M, *([1] * (val.ndim - 2))).expand_as(val)
++        setattr(b, name, val.gather(1, idx))
++    return b
++
++
++def _activate_zero_init_layers(model: Ranker, scale: float = 0.05, seed: int = 7) -> None:
++    """Give zero-init projections small deterministic non-zero weights for active tests."""
++    g = torch.Generator().manual_seed(seed)
++    with torch.no_grad():
++        for name, param in model.named_parameters():
++            if any(
++                key in name
++                for key in (
++                    "dual_retrieval.output.",
++                    "dual_retrieval.funnel_bias.",
++                    "peer_retrieval.output.",
++                    "peer_retrieval.edge_logit.",
++                    "set_edge_bias.net.2.",
++                )
++            ):
++                param.add_(torch.randn(param.shape, generator=g) * scale)
++
++
++def _tiny_config(
++    *,
++    view_name: str = "full",
++    d_model: int = 32,
++    use_dual_stream_ret: bool = False,
++    use_peerslate: bool = False,
++    use_peerslate_edge_bias: bool = False,
++) -> RankerConfig:
++    base = load_recipe(view_name)
++    return RankerConfig(
++        view=base.view,
++        d_model=d_model,
++        n_heads=4,
++        n_history_layers=1,
++        n_blocks=2,
++        ffn_multiplier=2,
++        dropout=0.1,
++        retrieval_slots=16,
++        use_dual_stream_ret=use_dual_stream_ret,
++        use_peerslate=use_peerslate,
++        use_peerslate_edge_bias=use_peerslate_edge_bias,
++    )
++
++
++# ----------------------------------------------------------------------------- config & init isolation
++def test_track2_config_defaults_and_round_trip():
++    base = load_recipe("full")
++    assert not base.use_dual_stream_ret
++    assert not base.use_peerslate
++    assert not base.use_peerslate_edge_bias
++    assert "use_dual_stream_ret" not in base.to_dict()["model"]
++    assert "use_peerslate" not in base.to_dict()["model"]
++
++    for dual in (False, True):
++        for peer in (False, True):
++            for bias in (False, True):
++                cfg = _tiny_config(
++                    use_dual_stream_ret=dual,
++                    use_peerslate=peer,
++                    use_peerslate_edge_bias=bias,
++                )
++                assert RankerConfig.from_dict(cfg.to_dict()) == cfg
++
++
++def test_baseline_init_and_rng_unchanged_by_track2_flags():
++    torch.manual_seed(951)
++    ctrl = Ranker(load_recipe("full"))
++    rng_ctrl = torch.get_rng_state()
++    assert sum(p.numel() for p in ctrl.parameters()) == 2_118_848
++
++    for flags in (
++        {"use_dual_stream_ret": True},
++        {"use_peerslate": True},
++        {"use_peerslate": True, "use_peerslate_edge_bias": True},
++        {"use_dual_stream_ret": True, "use_peerslate": True, "use_peerslate_edge_bias": True},
++    ):
++        cfg = RankerConfig(view=load_recipe("full").view, **flags)
++        torch.manual_seed(951)
++        mdl = Ranker(cfg)
++        assert torch.equal(torch.get_rng_state(), rng_ctrl)
++        ctrl_sd = ctrl.state_dict()
++        mdl_sd = mdl.state_dict()
++        for k, v in ctrl_sd.items():
++            assert torch.equal(mdl_sd[k], v), f"baseline tensor {k} changed under {flags}"
++        # Warm-start compatibility from baseline checkpoint
++        missing, unexpected = mdl.load_state_dict(ctrl_sd, strict=False)
++        assert not unexpected
++        assert len(missing) > 0
++
++
++# ----------------------------------------------------------------------------- zero-init parity
++@pytest.mark.parametrize(
++    "flags",
++    [
++        {"use_dual_stream_ret": True},
++        {"use_peerslate": True},
++        {"use_peerslate": True, "use_peerslate_edge_bias": True},
++        {"use_dual_stream_ret": True, "use_peerslate": True, "use_peerslate_edge_bias": True},
++    ],
++)
++@pytest.mark.parametrize("shape_cfg", [(5, 5, 16, 16), (16, 16, 64, 64), (73, 120, 140, 256)])
++def test_zero_init_parity_across_feed_sizes(flags: dict, shape_cfg: tuple[int, int, int, int]):
++    m_valid, m_pad, h_len, k_pad = shape_cfg
++    torch.manual_seed(11)
++    ctrl = Ranker(_tiny_config()).eval()
++    torch.manual_seed(11)
++    cand_mdl = Ranker(_tiny_config(**flags)).eval()
++
++    batch = _make_synthetic_batch(
++        feed_sizes=[m_valid, max(1, m_valid // 2)],
++        m_padded=m_pad,
++        history_lengths=[h_len, 0],
++        k_padded=k_pad,
++        n_inputs=ctrl.config.view.n_inputs,
++        seed=17,
++        with_clones=True,
++        with_history_dups=True,
++        with_missing_emb=True,
++    )
++    with torch.no_grad():
++        s_ctrl = ctrl(batch)
++        s_cand = cand_mdl(batch)
++    diff = float((s_ctrl - s_cand)[batch.candidate_mask].abs().max())
++    assert diff < 1e-6 and diff == 0.0
++
++    # Verify branches actually affect scores once output weights are non-zero
++    _activate_zero_init_layers(cand_mdl)
++    with torch.no_grad():
++        s_active = cand_mdl(batch)
++    assert float((s_ctrl - s_active)[batch.candidate_mask].abs().max()) > 1e-4
++
++
++# ----------------------------------------------------------------------------- UniqueFunnelRetrieval
++def test_unique_funnel_dedup_and_aggregation_matches_bruteforce():
++    # Batch 0: repeated item_id=10 at hpos 1 (et=2, es=5), hpos 4 (et=7, es=12), hpos 9 (et=2, es=20)
++    # and item_id=20 with missing emb at hpos 0, item_id=30 at hpos 2, padded slots >= 10 with garbage
++    B, K = 1, 12
++    hmask = torch.zeros(B, K, dtype=torch.bool)
++    hmask[0, :10] = True
++    hitem = torch.tensor([[20, 10, 30, 40, 10, 50, 60, 70, 80, 10, 10, 30]])
++    h_has_emb = hmask.clone()
++    h_has_emb[0, 0] = False  # item 20 has no embedding
++    het = torch.tensor([[1, 2, 3, 4, 7, 5, 6, 8, 9, 2, 10, 10]])
++    hes = torch.tensor([[0, 5, 1, 2, 12, 3, 4, 6, 7, 20, 30, 30]])
++
++    is_rep, funnel, first_hpos, last_hpos = UniqueFunnelRetrieval.aggregate_unique_history(
++        hmask, h_has_emb, hitem, het, hes
++    )
++    # Only newest valid-embedding slot of each distinct item is representative
++    expected_rep = [False, True, True, True, False, True, True, True, True, False, False, False]
++    assert is_rep[0].tolist() == expected_rep
++
++    # Check item 10 at representative slot 1
++    et_bits = funnel[0, 1, :N_EVENT_TYPES]
++    es_bits = funnel[0, 1, N_EVENT_TYPES : N_EVENT_TYPES + N_EVENT_SOURCES]
++    log_cnt = funnel[0, 1, N_EVENT_TYPES + N_EVENT_SOURCES]
++    log_first = funnel[0, 1, N_EVENT_TYPES + N_EVENT_SOURCES + 1]
++    log_last = funnel[0, 1, N_EVENT_TYPES + N_EVENT_SOURCES + 2]
++
++    expected_et = torch.zeros(N_EVENT_TYPES)
++    expected_et[2 - 1] = 1.0
++    expected_et[7 - 1] = 1.0
++    assert torch.equal(et_bits, expected_et)
++
++    expected_es = torch.zeros(N_EVENT_SOURCES)
++    for src in (5, 12, 20):
++        expected_es[src] = 1.0
++    assert torch.equal(es_bits, expected_es)
++    assert torch.isclose(log_cnt, torch.log1p(torch.tensor(3.0)))
++    assert int(first_hpos[0, 1]) == 1 and int(last_hpos[0, 1]) == 9
++    assert torch.isclose(log_first, torch.log1p(torch.tensor(1.0)))
++    assert torch.isclose(log_last, torch.log1p(torch.tensor(9.0)))
++
++    # Missing history_item_id on Ranker raises clear ValueError
++    mdl = Ranker(_tiny_config(use_dual_stream_ret=True)).eval()
++    batch = _make_synthetic_batch(feed_sizes=[6], m_padded=16, history_lengths=[10], k_padded=16, n_inputs=34)
++    batch.history_item_id = None
++    with pytest.raises(ValueError, match="history_item_id"):
++        mdl(batch)
++
++    # Original HistoryRetrieval remains completely untouched
++    assert hasattr(mdl, "retrieval") and isinstance(mdl.retrieval, HistoryRetrieval)
++
++
++def test_unique_funnel_zero_history_safe():
++    # Direct module call with K=0
++    uf = UniqueFunnelRetrieval(d=32, n_slots=16, dropout=0.1).eval()
++    empty_cand = torch.randn(1, 5, 128)
++    out_k0 = uf(
++        empty_cand,
++        torch.zeros(1, 0, 128),
++        torch.zeros(1, 0, dtype=torch.bool),
++        torch.zeros(1, 0, dtype=torch.bool),
++        torch.zeros(1, 0, dtype=torch.long),
++        torch.zeros(1, 0, dtype=torch.long),
++        torch.zeros(1, 0, dtype=torch.long),
++        torch.zeros(1, 5, 0),
++        torch.zeros(1, 5, dtype=torch.bool),
++    )
++    assert out_k0.shape == (1, 5, 32) and (out_k0 == 0).all()
++
++    # Full Ranker with H=0 (padded K=16, all history_mask=False)
++    mdl = Ranker(_tiny_config(use_dual_stream_ret=True)).eval()
++    _activate_zero_init_layers(mdl)
++    batch = _make_synthetic_batch(
++        feed_sizes=[5], m_padded=16, history_lengths=[0], k_padded=16, n_inputs=34, with_missing_emb=False
++    )
++    with torch.no_grad():
++        scores = mdl(batch)
++    assert torch.isfinite(scores[batch.candidate_mask]).all()
++
++
++# ----------------------------------------------------------------------------- PeerSlate indices & invariants
++@pytest.mark.parametrize(
++    "feed_sizes,m_pad",
++    [
++        ([1], 1),
++        ([5], 5),
++        ([5, 16], 16),
++        ([5, 16, 85, 120], 120),
++    ],
++)
++@pytest.mark.parametrize("extreme_f1", [False, True])
++def test_peerslate_no_self_no_padding_no_duplicates(feed_sizes: list[int], m_pad: int, extreme_f1: bool):
++    peer_mod = CandidatePeerRetrieval(d=32)
++    batch = _make_synthetic_batch(
++        feed_sizes=feed_sizes,
++        m_padded=m_pad,
++        history_lengths=[16] * len(feed_sizes),
++        k_padded=32,
++        n_inputs=34,
++        seed=42,
++        with_clones=True,
++        extreme_f1=extreme_f1,
++    )
++    peer_idx, peer_valid, _ = peer_mod.select_peers(
++        batch.candidate_unit,
++        batch.candidate_mask,
++        batch.candidate_no_embedding,
++        batch.candidate_category,
++        batch.candidate_numeric,
++    )
++    assert peer_idx.shape[-1] <= 16
++    B = len(feed_sizes)
++    for b in range(B):
++        m_valid = feed_sizes[b]
++        for i in range(m_valid):
++            chosen = peer_idx[b, i][peer_valid[b, i]].tolist()
++            assert all(0 <= j < m_valid for j in chosen), f"padding leaked into peers: {chosen}, M={m_valid}"
++            assert all(j != i for j in chosen), f"self index {i} leaked into peers: {chosen}"
++            assert len(set(chosen)) == len(chosen), f"duplicate peers for i={i}: {chosen}"
++        for i in range(m_valid, m_pad):
++            assert not peer_valid[b, i].any(), "padded query row must have zero valid peers"
++
++
++def test_peerslate_top12_cos_plus_top4_samecat_exact_selection():
++    # Construct 20 candidates in feed 0: all same category for items 0..19, no missing emb, distinct cosines and f1
++    B, M = 1, 20
++    g = torch.Generator().manual_seed(99)
++    raw = torch.randn(B, M, 128, generator=g)
++    unit = raw / raw.norm(dim=-1, keepdim=True)
++    mask = torch.ones(B, M, dtype=torch.bool)
++    no_emb = torch.zeros(B, M, dtype=torch.bool)
++    cat = torch.zeros(B, M, dtype=torch.long)
++    cat[0, 15:] = 1  # candidates 0..14 share category 0; 15..19 share category 1
++    num = torch.zeros(B, M, 5)
++    num[0, :, 0] = torch.arange(M, dtype=torch.float32)  # f1 strictly increasing with index
++
++    peer_mod = CandidatePeerRetrieval(d=32)
++    peer_idx, peer_valid, cos_mat = peer_mod.select_peers(unit, mask, no_emb, cat, num)
++    assert peer_idx.shape == (1, 20, 16)
++
++    # Check candidate 0: first 12 must be top-12 cosines among 1..19
++    cos_0 = cos_mat[0, 0].clone()
++    cos_0[0] = -10.0
++    expected_cos12 = set(torch.topk(cos_0, 12).indices.tolist())
++    got_cos12 = set(peer_idx[0, 0, :12][peer_valid[0, 0, :12]].tolist())
++    assert got_cos12 == expected_cos12
++
++    # Remaining samecat (cat==0, !=0, not in expected_cos12) ranked by f1
++    rem_samecat = [j for j in range(1, 15) if j not in expected_cos12]
++    expected_cat4 = sorted(rem_samecat, key=lambda j: float(num[0, j, 0]), reverse=True)[:4]
++    assert peer_valid[0, 0].sum() == 12 + len(expected_cat4)
++    got_cat = peer_idx[0, 0, 12:][peer_valid[0, 0, 12:]].tolist()
++    assert got_cat == expected_cat4
++
++
++# ----------------------------------------------------------------------------- padding invariance & cross-feed isolation
++def test_padding_invariance_and_cross_feed_isolation():
++    mdl = Ranker(
++        _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    ).eval()
++    _activate_zero_init_layers(mdl)
++
++    batch = _make_synthetic_batch(
++        feed_sizes=[11, 23],
++        m_padded=32,
++        history_lengths=[20, 15],
++        k_padded=32,
++        n_inputs=34,
++        seed=55,
++    )
++    with torch.no_grad():
++        base_out = mdl(batch)
++
++    # Corrupt all padded candidate and history slots with garbage & out-of-range codes
++    bp = _clone_batch(batch)
++    pc = ~bp.candidate_mask
++    bp.candidate_embedding[pc] = 99.0
++    bp.candidate_unit[pc] = 5.0
++    bp.candidate_numeric[pc] = 1e5
++    bp.candidate_category[pc] = 53
++    bp.inputs[pc] = -99.0
++    ph = ~bp.history_mask
++    bp.history_unit[ph] = 7.0
++    bp.history_item_id[ph] = 9001  # collides with valid history item id!
++    bp.history_event_type[ph] = 10
++    bp.history_event_source[ph] = 30
++    bp.history_category[ph] = 53
++    with torch.no_grad():
++        pad_out = mdl(bp)
++    assert float((base_out - pad_out)[batch.candidate_mask].abs().max()) == 0.0
++
++    # Cross-feed isolation: corrupt feed 0, feed 1 must stay exact
++    bx = _clone_batch(batch)
++    bx.candidate_unit[0] = -bx.candidate_unit[0]
++    bx.candidate_numeric[0] += 5.0
++    bx.inputs[0] += 3.0
++    bx.history_unit[0] = -bx.history_unit[0]
++    bx.user_unit[0] = -bx.user_unit[0]
++    with torch.no_grad():
++        cross_out = mdl(bx)
++    assert float((cross_out[1] - base_out[1])[batch.candidate_mask[1]].abs().max()) == 0.0
++    assert float((cross_out[0] - base_out[0])[batch.candidate_mask[0]].abs().max()) > 1e-4
++
++
++# ----------------------------------------------------------------------------- permutation equivariance
++@pytest.mark.parametrize("shape_cfg", [(5, 5), (16, 16), (73, 120)])
++@pytest.mark.parametrize(
++    "view_name,use_edge_bias",
++    [("full", False), ("full", True), ("popularity_light", False)],
++)
++def test_permutation_equivariance_active_track2(shape_cfg: tuple[int, int], view_name: str, use_edge_bias: bool):
++    m_valid, m_pad = shape_cfg
++    cfg = _tiny_config(
++        view_name=view_name,
++        use_dual_stream_ret=True,
++        use_peerslate=True,
++        use_peerslate_edge_bias=use_edge_bias,
++    )
++    torch.manual_seed(123)
++    mdl = Ranker(cfg).eval()
++    _activate_zero_init_layers(mdl)
++
++    feed_sizes = [m_valid, max(2, m_valid - 2)]
++    batch = _make_synthetic_batch(
++        feed_sizes=feed_sizes,
++        m_padded=m_pad,
++        history_lengths=[40, 25],
++        k_padded=64,
++        n_inputs=cfg.view.n_inputs,
++        seed=88,
++        with_clones=True,
++        with_history_dups=True,
++        with_missing_emb=True,
++    )
++
++    g = torch.Generator().manual_seed(777)
++    perm = torch.arange(m_pad)[None, :].repeat(len(feed_sizes), 1)
++    for b, m in enumerate(feed_sizes):
++        perm[b, :m] = torch.randperm(m, generator=g)
++
++    b_perm = _permute_batch_candidates(batch, perm)
++    with torch.no_grad():
++        s0 = mdl(batch)
++        s1 = mdl(b_perm)
++    expected = s0.gather(1, perm)
++    max_diff = float((s1 - expected)[b_perm.candidate_mask].abs().max())
++    assert max_diff < 1e-5, f"permutation parity failed for {shape_cfg}/{view_name}/bias={use_edge_bias}: {max_diff}"
++
++
++# ----------------------------------------------------------------------------- 2-step backward & finite gradients
++@pytest.mark.parametrize(
++    "flags",
++    [
++        {"use_dual_stream_ret": True},
++        {"use_peerslate": True},
++        {"use_dual_stream_ret": True, "use_peerslate": True},
++        {"use_dual_stream_ret": True, "use_peerslate": True, "use_peerslate_edge_bias": True},
++    ],
++)
++@pytest.mark.parametrize("use_bf16", [False, True])
++def test_two_step_backward_finite_and_nonzero_gradients(flags: dict, use_bf16: bool):
++    cfg = _tiny_config(**flags)
++    torch.manual_seed(31)
++    mdl = Ranker(cfg).train()
++    optimizers = build_optimizers(mdl, learning_rate=1e-3, weight_decay=0.02)
++
++    # K=256 with full 256 events so all 9 log2 recency buckets (0..8) are populated
++    batch = _make_synthetic_batch(
++        feed_sizes=[24, 18],
++        m_padded=32,
++        history_lengths=[256, 200],
++        k_padded=256,
++        n_inputs=cfg.view.n_inputs,
++        seed=404,
++        with_clones=True,
++        with_history_dups=True,
++        with_missing_emb=True,
++    )
++    exploration = torch.tensor([0.1, 0.8])
++    muon_names = muon_parameter_names(mdl)
++    if flags.get("use_dual_stream_ret"):
++        assert "dual_retrieval.output.weight" in muon_names
++    if flags.get("use_peerslate"):
++        assert "peer_retrieval.output.weight" in muon_names
++
++    for step in range(2):
++        dense = mdl.dense_features(batch)
++        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=use_bf16):
++            scores, pos_scores = mdl(batch, dense, with_position_scores=True)
++        loss = listwise_loss(scores, batch.target, batch.candidate_mask, max_feeds=2) + production_order_loss(
++            pos_scores, batch.position, batch.candidate_mask, 1.0 - exploration, temperature=10.0, weight=0.5
++        )
++        for opt in optimizers:
++            opt.zero_grad(set_to_none=True)
++        loss.backward()
++
++        track2_params = [
++            (name, p)
++            for name, p in mdl.named_parameters()
++            if name.startswith(("dual_retrieval.", "peer_retrieval.", "set_edge_bias."))
++        ]
++        assert track2_params
++        for name, p in mdl.named_parameters():
++            if p.grad is not None:
++                assert torch.isfinite(p.grad).all(), f"step {step}: non-finite grad for {name}"
++        for name, p in track2_params:
++            assert p.grad is not None, f"step {step}: missing grad for Track-2 param {name}"
++
++        if step == 1:
++            # After step 1 updated the zero-init outputs, every Track-2 parameter must receive non-zero grad
++            zero_grads = [name for name, p in track2_params if float(p.grad.abs().sum()) == 0.0]
++            assert not zero_grads, f"zero gradient on step 2 for: {zero_grads}"
++
++        torch.nn.utils.clip_grad_norm_(mdl.parameters(), 1.0)
++        for opt in optimizers:
++            opt.step()
++
++        for name, p in mdl.named_parameters():
++            assert torch.isfinite(p).all(), f"step {step}: non-finite weight in {name}"
++
++
++def test_permutation_equivariance_hard_clone_ties_and_explicit_covis():
++    cfg = _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    torch.manual_seed(2026)
++    mdl = Ranker(cfg).eval()
++    _activate_zero_init_layers(mdl)
++
++    batch = _make_synthetic_batch(
++        feed_sizes=[20],
++        m_padded=24,
++        history_lengths=[32],
++        k_padded=32,
++        n_inputs=cfg.view.n_inputs,
++        seed=515,
++        with_clones=False,
++        with_history_dups=True,
++        with_missing_emb=False,
++    )
++    # 6 candidates share identical embedding, 4 of them share category & f1 (differ only in f2 / inputs)
++    for j in range(1, 6):
++        batch.candidate_embedding[0, j] = batch.candidate_embedding[0, 0].clone()
++        batch.candidate_unit[0, j] = batch.candidate_unit[0, 0].clone()
++    for j in range(1, 4):
++        batch.candidate_category[0, j] = batch.candidate_category[0, 0]
++        batch.candidate_numeric[0, j, 0] = batch.candidate_numeric[0, 0, 0]
++    # 2 candidates exact clones across every feature
++    batch.candidate_numeric[0, 7] = batch.candidate_numeric[0, 6].clone()
++    batch.candidate_embedding[0, 7] = batch.candidate_embedding[0, 6].clone()
++    batch.candidate_unit[0, 7] = batch.candidate_unit[0, 6].clone()
++    batch.candidate_category[0, 7] = batch.candidate_category[0, 6]
++    batch.inputs[0, 7] = batch.inputs[0, 6].clone()
++    # 3 candidates missing embeddings
++    for j in (12, 13, 14):
++        batch.candidate_no_embedding[0, j] = True
++        batch.candidate_unit[0, j] = 0.0
++    batch.candidate_covis = torch.randn(1, 24)
++
++    g = torch.Generator().manual_seed(909)
++    for _ in range(3):
++        perm = torch.arange(24)[None, :]
++        perm[0, :20] = torch.randperm(20, generator=g)
++        b_perm = _permute_batch_candidates(batch, perm)
++        with torch.no_grad():
++            s0 = mdl(batch)
++            s1 = mdl(b_perm)
++        max_diff = float((s1 - s0.gather(1, perm))[b_perm.candidate_mask].abs().max())
++        assert max_diff < 1e-5, f"hard clone permutation parity diff {max_diff}"
++
++
++def test_checkpoint_round_trip_with_track2(tmp_path: Path):
++    cfg = _tiny_config(use_dual_stream_ret=True, use_peerslate=True, use_peerslate_edge_bias=True)
++    torch.manual_seed(66)
++    mdl = Ranker(cfg).eval()
++    _activate_zero_init_layers(mdl)
++    save_checkpoint(tmp_path / "track2.pt", mdl, step=2)
++    ckpt = read_checkpoint(tmp_path / "track2.pt")
++    assert ckpt.config == cfg
++    restored = build_ranker(ckpt).eval()
++    batch = _make_synthetic_batch(feed_sizes=[10], m_padded=16, history_lengths=[16], k_padded=16, n_inputs=34)
++    with torch.no_grad():
++        assert torch.equal(mdl(batch), restored(batch))

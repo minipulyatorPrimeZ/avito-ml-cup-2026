@@ -1,0 +1,73 @@
+diff --git a/configs/recipes/finetune.toml b/configs/recipes/finetune.toml
+index 3fce30a..0263322 100644
+--- a/configs/recipes/finetune.toml
++++ b/configs/recipes/finetune.toml
+@@ -22,3 +22,4 @@ ema_start_epoch = 0.5            # the average starts half-way through the first
+ # Batches: feeds of similar size, at most this many feeds and padded candidates
+ max_feeds = 128
+ max_candidates = 8192
++loss_type = "ovn"
+diff --git a/configs/recipes/model_full_ds_peerslate.toml b/configs/recipes/model_full_ds_peerslate.toml
+index 309494a..0abf73c 100644
+--- a/configs/recipes/model_full_ds_peerslate.toml
++++ b/configs/recipes/model_full_ds_peerslate.toml
+@@ -13,6 +13,9 @@ n_finetune_extras = 0    # the fine-tune stage sets 42
+ use_dual_stream_ret = true
+ use_peerslate = true
+ use_peerslate_edge_bias = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
+ 
+ [view]
+ # One entry per pre-computed input, in the column order of the dense block.
+diff --git a/configs/recipes/model_full_dualstream.toml b/configs/recipes/model_full_dualstream.toml
+index 1acf6cc..8a52176 100644
+--- a/configs/recipes/model_full_dualstream.toml
++++ b/configs/recipes/model_full_dualstream.toml
+@@ -11,6 +11,9 @@ dropout = 0.1
+ retrieval_slots = 16     # history items retrieved per candidate
+ n_finetune_extras = 0    # the fine-tune stage sets 42
+ use_dual_stream_ret = true
++fp32_score_arith = true
++dedup_hist_dense = true
++within_cat_dense = true
+ 
+ [view]
+ # One entry per pre-computed input, in the column order of the dense block.
+diff --git a/configs/recipes/student_full_dualstream.toml b/configs/recipes/student_full_dualstream.toml
+index 4d33ac2..511946d 100644
+--- a/configs/recipes/student_full_dualstream.toml
++++ b/configs/recipes/student_full_dualstream.toml
+@@ -5,6 +5,7 @@
+ model = "full_dualstream"                     # configs/recipes/model_full.toml: 34 inputs, width 192
+ 
+ [targets]
++loss_type = "ovn"
+ teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
+ teacher_weight = 0.5               # main target = 0.5 * clicks / n_clicks + 0.5 * softmax(teacher scores)
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+diff --git a/configs/recipes/teacher_hard_label_ds_peerslate.toml b/configs/recipes/teacher_hard_label_ds_peerslate.toml
+index 8a7df15..8983f36 100644
+--- a/configs/recipes/teacher_hard_label_ds_peerslate.toml
++++ b/configs/recipes/teacher_hard_label_ds_peerslate.toml
+@@ -8,6 +8,7 @@ model = "full_ds_peerslate"                     # configs/recipes/model_full.tom
+ width = 128                        # ... at width 128 (1,008,512 parameters)
+ 
+ [targets]
++loss_type = "ovn"
+ teacher_weight = 0.0               # no teacher: the main target is the clicks
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+ position_weight_end = 0.1          # ... then annealed with the learning rate down to this
+diff --git a/configs/recipes/teacher_hard_label_dualstream.toml b/configs/recipes/teacher_hard_label_dualstream.toml
+index 07191ac..f849422 100644
+--- a/configs/recipes/teacher_hard_label_dualstream.toml
++++ b/configs/recipes/teacher_hard_label_dualstream.toml
+@@ -8,6 +8,7 @@ model = "full_dualstream"                     # configs/recipes/model_full.toml:
+ width = 128                        # ... at width 128 (1,008,512 parameters)
+ 
+ [targets]
++loss_type = "ovn"
+ teacher_weight = 0.0               # no teacher: the main target is the clicks
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...
+ position_weight_end = 0.1          # ... then annealed with the learning rate down to this

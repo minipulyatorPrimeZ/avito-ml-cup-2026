@@ -1,0 +1,5 @@
+# 02.12 near hz KD students on vast (teacher: logit-pooled teach_hz7L from teacher.sh): NAME GPU FLAGS (common flags are added by launch.sh)
+# Why only KD: student s93 (teacher hz7) is +0.0025..+0.0037 val above 3 plain hz seeds at steps 15k/30k/45k; hivaze: +0.0026 per net, 8 students > 28 plain nets.
+# Width is not a lever (hivaze: 224/256 = 0). Depth: their final has 5 blocks, ours 2 -> two students with 4 blocks (VRAM ~9 GB).
+nn_hz_lead_kd_b4_e10_s98      0 --d 192 --hz-blocks 4 --epochs 10 --seed 98 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L
+nn_hz_lead_kd_all_e10_s99     0 --d 192 --epochs 10 --seed 99 --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L

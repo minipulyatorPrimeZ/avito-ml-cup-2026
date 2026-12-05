@@ -1,0 +1,16 @@
+{
+  "gleb-distill-teacher-v1": {
+    "manifest_sha256": "54febb328f8bd965c0da5e1e4c9bb05a9e7668a4926b7f26f9a666eb6bd9afac"
+  },
+  "gleb-distill-teacher-v2": {
+    "manifest_sha256": "c7556ba6e989abf947017bcc820b8e543f9be4b04df7bf25c8aced326dbc80f0",
+    "archive_sha256": "b8881c04968b4b94b66b966588e4ad517457f18d5ba23fa029644c7d81bc67e0",
+    "size": 519620804,
+    "npz_bytes": 519349528,
+    "status": "ready"
+  },
+  "gleb-distill-teacher-v3": {
+    "manifest_sha256": null,
+    "status": "requires_manifest_sha256"
+  }
+}

@@ -1,0 +1,7 @@
+@echo off
+REM 11.11 data-scaling test, complementary half (odd files), 12 epochs. With far_ph12a gives: bagging check (blend of two half-data nets vs one full-data net with the same steps) and 2-fold out-of-fold teachers for cross-fit distillation
+if not exist D:\avitoTech\feats\covis_pair\DONE (echo pair covis not ready >> runs_far_ph12b.log & goto :eof)
+if not exist runs\far_ph12b\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\far_ph12b --aux-pos 0.3 --epochs 12 --eval-every 12000 --seed 21 --ema 0.999 --istat --covis --day-max 8 --ist-eval-window 2 --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --train-every 2 --train-offset 1 >> runs_far_ph12b.log 2>&1
+)
+if exist runs\far_ph12b\submission.parquet echo done > tasks\0605c_far_ph12b.done

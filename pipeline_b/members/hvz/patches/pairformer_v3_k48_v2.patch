@@ -1,0 +1,1877 @@
+diff --git a/avito_ranker/model/config.py b/avito_ranker/model/config.py
+index 14cb1e2..da32a4c 100644
+--- a/avito_ranker/model/config.py
++++ b/avito_ranker/model/config.py
+@@ -59,17 +59,35 @@ class RankerConfig:
+     fp32_score_arith: bool = False
+     dedup_hist_dense: bool = False
+     within_cat_dense: bool = False
++    mask_f5_zero_norm: bool = False
++    aux_norm_by_max_feeds: bool = False
+     softclone_alpha: float = 1.0
++    use_pair_edge_bias: bool = False
++    pair_edge_hidden_dim: int = 16
++    use_policy_bias: bool = False
++    use_dynamic_tournament_k48: bool = False
++    tournament_top_k: int = 48
++    tournament_pair_dim: int = 32
++    tournament_delta_cap: float = 1.5
+ 
+     def __post_init__(self) -> None:
+         if not (0.0 < self.softclone_alpha <= 1.0):
+             raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
++        if self.pair_edge_hidden_dim < 1:
++            raise ValueError(f"pair_edge_hidden_dim must be >= 1, got {self.pair_edge_hidden_dim!r}")
++        if self.tournament_top_k < 1:
++            raise ValueError(f"tournament_top_k must be >= 1, got {self.tournament_top_k!r}")
++        if self.tournament_pair_dim < 1:
++            raise ValueError(f"tournament_pair_dim must be >= 1, got {self.tournament_pair_dim!r}")
++        if self.tournament_delta_cap <= 0.0:
++            raise ValueError(f"tournament_delta_cap must be > 0, got {self.tournament_delta_cap!r}")
+ 
+     @property
+     def n_dense(self) -> int:
+-        """Width of the dense block: 104 baseline (110 with within_cat_dense), 93 for popularity-light."""
++        """Width of the dense block: 104 baseline (110 with within_cat_dense, 111 with mask_f5_zero_norm)."""
+         extra = n_within_cat_columns(self.view) if self.within_cat_dense else 0
+-        return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra
++        f5_flag = 1 if self.mask_f5_zero_norm else 0
++        return N_COMPUTED_COLUMNS + self.view.n_dense_columns + extra + f5_flag
+ 
+     def with_finetune_extras(self, n_extras: int) -> RankerConfig:
+         """The same model with the fine-tune branch for ``n_extras`` inputs."""
+@@ -110,8 +128,26 @@ class RankerConfig:
+             model["dedup_hist_dense"] = True
+         if self.within_cat_dense:
+             model["within_cat_dense"] = True
++        if self.mask_f5_zero_norm:
++            model["mask_f5_zero_norm"] = True
++        if self.aux_norm_by_max_feeds:
++            model["aux_norm_by_max_feeds"] = True
+         if self.softclone_alpha != 1.0:
+             model["softclone_alpha"] = float(self.softclone_alpha)
++        if self.use_pair_edge_bias:
++            model["use_pair_edge_bias"] = True
++        if self.pair_edge_hidden_dim != 16:
++            model["pair_edge_hidden_dim"] = int(self.pair_edge_hidden_dim)
++        if self.use_policy_bias:
++            model["use_policy_bias"] = True
++        if self.use_dynamic_tournament_k48:
++            model["use_dynamic_tournament_k48"] = True
++        if self.tournament_top_k != 48:
++            model["tournament_top_k"] = int(self.tournament_top_k)
++        if self.tournament_pair_dim != 32:
++            model["tournament_pair_dim"] = int(self.tournament_pair_dim)
++        if self.tournament_delta_cap != 1.5:
++            model["tournament_delta_cap"] = float(self.tournament_delta_cap)
+         return {"model": model, "view": {"inputs": self.view.to_rows()}}
+ 
+ 
+diff --git a/avito_ranker/model/dense.py b/avito_ranker/model/dense.py
+index 01e5d43..c4868df 100644
+--- a/avito_ranker/model/dense.py
++++ b/avito_ranker/model/dense.py
+@@ -128,6 +128,37 @@ def _percentile_rank(x: Tensor, mask: Tensor, count: Tensor) -> Tensor:
+     return (below + 0.5 * equal) / (count - 1).clamp_min(1)
+ 
+ 
++def _masked_zscore_and_rank(x: Tensor, active_mask: Tensor) -> tuple[Tensor, Tensor]:
++    """Within-feed z-score and percentile rank of ``x`` [B, M] computed strictly over ``active_mask``.
++
++    Rows outside ``active_mask`` (e.g. ``f5 <= 0.0``, non-finite, or padding) receive ``0.0``
++    and do not affect the mean, variance, or percentile rank of active rows.
++    """
++    active_weight = active_mask.float()
++    active_count = active_weight.sum(1, keepdim=True)
++    safe_count = active_count.clamp_min(1.0)
++    clean = torch.where(active_mask, x, torch.zeros_like(x))
++    z = _zscore(clean, active_weight, safe_count)
++    rank = _percentile_rank(clean, active_mask, safe_count)
++    zeros = torch.zeros_like(z)
++    return torch.where(active_mask, z, zeros), torch.where(active_mask, rank, zeros)
++
++
++def f5_masked_column_indices(
++    view: InputView,
++    *,
++    within_cat: bool = False,
++    mask_f5_zero_norm: bool = False,
++) -> tuple[int, ...]:
++    """Dense column indices masked strictly over ``f5 > 0`` rows (``f5_z``, ``f5_rk``, ``within_cat_f5``)."""
++    if not mask_f5_zero_norm:
++        return ()
++    indices = [13, 14]
++    if within_cat and 4 in WITHIN_CAT_NUMERIC_INDICES:
++        indices.append(N_COMPUTED_COLUMNS + view.n_dense_columns + WITHIN_CAT_NUMERIC_INDICES.index(4))
++    return tuple(indices)
++
++
+ def _dedup_history_has_embedding(batch: Batch) -> Tensor:
+     """Keep only the newest history event with an embedding for each ``history_item_id``."""
+     has_emb = batch.history_has_embedding & batch.history_mask
+@@ -218,19 +249,32 @@ def _within_cat_zscore(x: Tensor, same_cat: Tensor, cat_count: Tensor, valid_mul
+     return torch.where(valid_multi, z, torch.zeros_like(z))
+ 
+ 
+-def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
++def _within_cat_columns(batch: Batch, view: InputView, *, f5_pos_mask: Tensor | None = None) -> list[Tensor]:
+     """Within-category z-scores from existing in-batch tensors (zero extra parquet I/O).
+ 
+     Uses numeric features ``f1, f2, f4, f5`` and whichever popularity inputs exist
+     in ``view`` (raw competition parquets/batches contain no ``price`` column).
++    When ``f5_pos_mask`` is supplied, ``f5`` within-category statistics are computed
++    strictly over elements with ``torch.isfinite(f5) & (f5 > 0.0) & mask`` and zeroed
++    elsewhere.
+     """
+     mask = batch.candidate_mask
+     cat = batch.candidate_category
+     same_cat = ((cat[:, :, None] == cat[:, None, :]) & mask[:, :, None] & mask[:, None, :]).float()
+     cat_count = same_cat.sum(-1)
+     valid_multi = mask & (cat_count > 1.0)
+-    cols = [_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi)
+-            for idx in WITHIN_CAT_NUMERIC_INDICES]
++    cols: list[Tensor] = []
++    for idx in WITHIN_CAT_NUMERIC_INDICES:
++        if idx == 4 and f5_pos_mask is not None:
++            same_cat_f5 = ((cat[:, :, None] == cat[:, None, :]) & f5_pos_mask[:, :, None] & f5_pos_mask[:, None, :]).float()
++            cat_count_f5 = same_cat_f5.sum(-1)
++            valid_multi_f5 = f5_pos_mask & (cat_count_f5 > 1.0)
++            f5_clean = torch.where(
++                f5_pos_mask, batch.candidate_numeric[..., 4], torch.zeros_like(batch.candidate_numeric[..., 4])
++            )
++            cols.append(_within_cat_zscore(f5_clean, same_cat_f5, cat_count_f5, valid_multi_f5))
++        else:
++            cols.append(_within_cat_zscore(batch.candidate_numeric[..., idx], same_cat, cat_count, valid_multi))
+     for col_idx, col in enumerate(view.columns):
+         if col.file in WITHIN_CAT_POP_FILES and col.scaling != "presence":
+             cols.append(_within_cat_zscore(batch.inputs[..., col_idx], same_cat, cat_count, valid_multi))
+@@ -239,7 +283,8 @@ def _within_cat_columns(batch: Batch, view: InputView) -> list[Tensor]:
+ 
+ @torch.no_grad()
+ def dense_features(batch: Batch, view: InputView, *,
+-                   dedup_hist: bool = False, within_cat: bool = False) -> Tensor:
++                   dedup_hist: bool = False, within_cat: bool = False,
++                   mask_f5_zero_norm: bool = False) -> Tensor:
+     """Return the dense block of a batch, float32 ``[B, M, n_dense]``.
+ 
+     The values are raw: the ranker standardises them with statistics stored in
+@@ -251,9 +296,20 @@ def dense_features(batch: Batch, view: InputView, *,
+     columns: list[Tensor] = []
+ 
+     numeric = batch.candidate_numeric
++    f5_pos_mask: Tensor | None = None
++    is_f5_zero: Tensor | None = None
++    if mask_f5_zero_norm:
++        f5 = numeric[..., 4]
++        f5_pos_mask = torch.isfinite(f5) & (f5 > 0.0) & mask
++        is_f5_zero = (~f5_pos_mask).float() * weight
+     for k in range(5):
+         x = numeric[..., k]
+-        columns += [x, _zscore(x, weight, count), _percentile_rank(x, mask, count)]
++        if k == 4 and mask_f5_zero_norm:
++            assert f5_pos_mask is not None
++            f5_z, f5_rk = _masked_zscore_and_rank(x, f5_pos_mask)
++            columns += [x, f5_z, f5_rk]
++        else:
++            columns += [x, _zscore(x, weight, count), _percentile_rank(x, mask, count)]
+ 
+     no_embedding = batch.candidate_no_embedding.float()
+     norm = batch.candidate_embedding.norm(dim=-1)
+@@ -288,7 +344,10 @@ def dense_features(batch: Batch, view: InputView, *,
+     assert block.shape[-1] == N_COMPUTED_COLUMNS
+     parts = [block, _view_columns(batch.inputs, view, mask, weight, count)]
+     if within_cat:
+-        parts.append(torch.stack(_within_cat_columns(batch, view), -1))
++        parts.append(torch.stack(_within_cat_columns(batch, view, f5_pos_mask=f5_pos_mask), -1))
++    if mask_f5_zero_norm:
++        assert is_f5_zero is not None
++        parts.append(is_f5_zero.unsqueeze(-1))
+     block = torch.cat(parts, -1)
+     return torch.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
+ 
+@@ -296,22 +355,51 @@ def dense_features(batch: Batch, view: InputView, *,
+ @torch.no_grad()
+ def dense_statistics(split: SplitTensors, feed_ids: np.ndarray, view: InputView, n_batches: int = 40,
+                      seed: int = 0, *, dedup_hist: bool = False,
+-                     within_cat: bool = False) -> tuple[Tensor, Tensor]:
++                     within_cat: bool = False, mask_f5_zero_norm: bool = False) -> tuple[Tensor, Tensor]:
+     """Mean and standard deviation of every dense column over the real candidates of a sample of batches.
+ 
+-    A new model is given these numbers once, before training, and keeps them in
+-    its checkpoint (``Ranker.set_dense_scaling``). The sample is the first
+-    ``n_batches`` batches of a shuffled plan of ``feed_ids``, about 20,000
+-    feeds.
++    When ``mask_f5_zero_norm=True``, statistics for ``f5``-masked columns
++    (``f5_z``, ``f5_rk``, ``within_cat_f5``) are accumulated strictly over active
++    ``torch.isfinite(f5) & (f5 > 0.0)`` candidates so cold zero rows do not bias
++    their mean/std or compress active positive scales into ``[-6, 6]`` clipping.
+     """
+     plan = split.plan_batches(feed_ids, shuffle=True, rng=np.random.default_rng(seed))[:n_batches]
+-    total = total_squares = n_rows = 0
++    masked_cols = f5_masked_column_indices(view, within_cat=within_cat, mask_f5_zero_norm=mask_f5_zero_norm)
++    total = total_squares = None
++    n_rows = 0
++    f5_total = f5_total_squares = None
++    f5_rows = 0
+     for feeds in plan:
+         batch = split.gather(feeds)
+-        rows = dense_features(batch, view, dedup_hist=dedup_hist, within_cat=within_cat)[batch.candidate_mask].double()
+-        total = total + rows.sum(0)
+-        total_squares = total_squares + (rows ** 2).sum(0)
++        feat = dense_features(
++            batch, view, dedup_hist=dedup_hist, within_cat=within_cat,
++            mask_f5_zero_norm=mask_f5_zero_norm,
++        )
++        valid = batch.candidate_mask
++        rows = feat[valid].double()
++        total = rows.sum(0) if total is None else total + rows.sum(0)
++        total_squares = (rows ** 2).sum(0) if total_squares is None else total_squares + (rows ** 2).sum(0)
+         n_rows += rows.shape[0]
++        if masked_cols:
++            f5_raw = batch.candidate_numeric[..., 4]
++            f5_pos = torch.isfinite(f5_raw) & (f5_raw > 0.0) & valid
++            if f5_pos.any():
++                pos_rows = feat[..., list(masked_cols)][f5_pos].double()
++                f5_total = pos_rows.sum(0) if f5_total is None else f5_total + pos_rows.sum(0)
++                f5_total_squares = (pos_rows ** 2).sum(0) if f5_total_squares is None else f5_total_squares + (pos_rows ** 2).sum(0)
++                f5_rows += pos_rows.shape[0]
++    if total is None or total_squares is None or n_rows == 0:
++        raise ValueError("dense_statistics requires at least one valid candidate row")
+     mean = total / n_rows
+     std = (total_squares / n_rows - mean ** 2).clamp_min(0).sqrt()
++    if masked_cols:
++        idx_t = torch.tensor(masked_cols, device=mean.device, dtype=torch.long)
++        if f5_rows > 0 and f5_total is not None and f5_total_squares is not None:
++            f5_mean = f5_total / f5_rows
++            f5_std = (f5_total_squares / f5_rows - f5_mean ** 2).clamp_min(0).sqrt()
++            mean[idx_t] = f5_mean
++            std[idx_t] = f5_std
++        else:
++            mean[idx_t] = 0.0
++            std[idx_t] = 1.0
+     return mean.float(), std.float()
+diff --git a/avito_ranker/model/pairformer.py b/avito_ranker/model/pairformer.py
+new file mode 100644
+index 0000000..88c3050
+--- /dev/null
++++ b/avito_ranker/model/pairformer.py
+@@ -0,0 +1,510 @@
++"""PairFormer-v3 components: static 2D edge bias, policy bias, smooth-taper Dynamic Tournament K=48, and WithinCat PL(pos)."""
++from __future__ import annotations
++
++import math
++
++import torch
++import torch.nn as nn
++import torch.nn.functional as F
++from torch import Tensor
++
++from avito_ranker.model.batch import Batch
++from avito_ranker.model.blocks import full_precision, tf32_matmul
++from avito_ranker.model.config import N_CATEGORIES
++
++PAIR_EDGE_DIM = 7
++PAIR_CLONE_COS_THRESHOLD = 0.92
++F1_INDEX = 0
++F2_INDEX = 1
++F4_INDEX = 3
++F5_INDEX = 4
++TOURNAMENT_PROJ_DIM = 16
++
++
++def _clean_masked_float(x: Tensor, mask: Tensor) -> Tensor:
++    cleaned = torch.nan_to_num(x.float(), nan=0.0, posinf=0.0, neginf=0.0)
++    return torch.where(mask, cleaned, torch.zeros_like(cleaned))
++
++
++class RMSNorm(nn.Module):
++    """Root-mean-square layer normalisation (PyTorch-version independent, FP32-safe)."""
++
++    def __init__(self, dim: int, eps: float = 1e-6):
++        super().__init__()
++        self.eps = eps
++        self.weight = nn.Parameter(torch.ones(dim))
++
++    def forward(self, x: Tensor) -> Tensor:
++        rms = torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + self.eps)
++        return (x.float() * rms).to(x.dtype) * self.weight
++
++
++@torch.no_grad()
++def build_static_pair_features(batch: Batch) -> tuple[Tensor, Tensor]:
++    """Build static pairwise interaction features ``[B, M, M, 7]`` and ``pair_valid`` mask ``[B, M, M]``.
++
++    Channels:
++    0. ``cos(emb_i, emb_j)`` (FP32 exact cosine, 0 when either item lacks an embedding)
++    1. ``I(cat_i == cat_j)``
++    2. ``I(cat_i == cat_j) * cos(emb_i, emb_j)``
++    3. ``asinh(f1_i - f1_j)``
++    4. ``asinh(f4_i - f4_j)``
++    5. ``asinh(f5_i - f5_j)``
++    6. ``I(cos(emb_i, emb_j) > 0.92 and i != j)``
++
++    All padded slots (``~batch.candidate_mask``) are masked before any arithmetic so
++    arbitrary poisoned values on padded candidates cause zero bit difference on real pairs.
++    """
++    mask = batch.candidate_mask
++    bsz, m_cand = mask.shape
++    device = mask.device
++    if m_cand == 0:
++        empty = torch.zeros((bsz, 0, 0, PAIR_EDGE_DIM), dtype=torch.float32, device=device)
++        return empty, torch.zeros((bsz, 0, 0), dtype=torch.bool, device=device)
++
++    pair_valid = mask[:, :, None] & mask[:, None, :]
++
++    cu_raw = torch.nan_to_num(batch.candidate_unit.float(), nan=0.0, posinf=0.0, neginf=0.0)
++    has_emb = mask & (~batch.candidate_no_embedding) & (cu_raw.square().sum(dim=-1) > 0.0)
++    cu = torch.where(has_emb[..., None], cu_raw, torch.zeros_like(cu_raw))
++    pair_emb = has_emb[:, :, None] & has_emb[:, None, :]
++
++    with full_precision(cu), tf32_matmul(False):
++        cos_raw = torch.bmm(cu, cu.transpose(1, 2)).clamp(-1.0, 1.0)
++    cos_ij = torch.where(pair_emb, cos_raw, torch.zeros_like(cos_raw))
++
++    cat = torch.where(mask, batch.candidate_category.long(), torch.full_like(batch.candidate_category, -1, dtype=torch.long))
++    same_cat = ((cat[:, :, None] == cat[:, None, :]) & pair_valid).float()
++    same_cat_cos = same_cat * cos_ij
++
++    diffs: list[Tensor] = []
++    for idx in (F1_INDEX, F4_INDEX, F5_INDEX):
++        fk = _clean_masked_float(batch.candidate_numeric[..., idx], mask)
++        diff = torch.asinh(fk[:, :, None] - fk[:, None, :])
++        diffs.append(torch.where(pair_valid, diff, torch.zeros_like(diff)))
++
++    off_diag = ~torch.eye(m_cand, dtype=torch.bool, device=device)[None]
++    is_clone = (pair_emb & off_diag & (cos_raw > PAIR_CLONE_COS_THRESHOLD)).float()
++
++    feats = torch.stack(
++        [cos_ij, same_cat, same_cat_cos, diffs[0], diffs[1], diffs[2], is_clone],
++        dim=-1,
++    )
++    return torch.where(pair_valid[..., None], feats, torch.zeros_like(feats)), pair_valid
++
++
++class PairwiseEdgeBias(nn.Module):
++    """Zero-initialized compact MLP mapping static ``E_ij`` ``[B, M, M, 7]`` to 2D attention biases."""
++
++    def __init__(self, n_blocks: int, n_heads: int, hidden_dim: int = 16):
++        super().__init__()
++        self.n_blocks = n_blocks
++        self.n_heads = n_heads
++        self.hidden_dim = hidden_dim
++        self.net = nn.Sequential(
++            nn.Linear(PAIR_EDGE_DIM, hidden_dim),
++            nn.GELU(),
++            nn.Linear(hidden_dim, n_blocks * n_heads),
++        )
++        nn.init.zeros_(self.net[2].weight)
++        nn.init.zeros_(self.net[2].bias)
++
++    def forward(self, batch: Batch, compute_dtype: torch.dtype | None = None) -> tuple[Tensor, ...]:
++        """Compute per-block 2D additive logit bias tensors of shape ``[B, n_heads, M, M]``."""
++        edge_feat, pair_valid = build_static_pair_features(batch)
++        param_dtype = self.net[0].weight.dtype
++        if compute_dtype is None:
++            bias = self.net(edge_feat)
++        elif compute_dtype in (torch.bfloat16, torch.float16) and compute_dtype != param_dtype:
++            with torch.autocast(device_type=edge_feat.device.type, dtype=compute_dtype):
++                bias = self.net(edge_feat)
++        else:
++            bias = self.net(edge_feat.to(param_dtype)).to(compute_dtype)
++        bsz, m_cand, _, _ = bias.shape
++        bias = bias.view(bsz, m_cand, m_cand, self.n_blocks, self.n_heads).permute(3, 0, 4, 1, 2)
++        bias = bias.masked_fill(~pair_valid[None, :, None, :, :], 0.0)
++        return tuple(bias[idx] for idx in range(self.n_blocks))
++
++
++class PolicyBiasHead(nn.Module):
++    """Auxiliary production-freshness/category policy head ``b_policy(f4, cand_tr, cat)``.
++
++    Deliberately excludes user/candidate content embeddings so ``b_policy`` absorbs
++    production freshness and cold-boost rules during ``PL(pos)`` supervision while
++    leaving ``s_click`` clean for inference.
++
++    When ``it_hist_all_luo`` is absent from the input view, ``is_cold`` falls back
++    reliably to ``(f5 <= 0.0) | ~isfinite(f5)`` rather than marking every candidate cold.
++    """
++
++    def __init__(self, luo_col: int | None, pop_col: int | None, cat_dim: int = 16, hidden_dim: int = 32):
++        super().__init__()
++        self.luo_col = luo_col
++        self.pop_col = pop_col
++        in_dim = 7 + cat_dim
++        self.cat_emb = nn.Embedding(N_CATEGORIES, cat_dim)
++        self.norm = nn.LayerNorm(in_dim)
++        self.mlp = nn.Sequential(
++            nn.Linear(in_dim, hidden_dim),
++            nn.GELU(),
++            nn.Linear(hidden_dim, 1),
++        )
++        nn.init.zeros_(self.mlp[2].weight)
++        nn.init.zeros_(self.mlp[2].bias)
++
++    def forward(self, batch: Batch) -> Tensor:
++        """Return ``[B, M]`` float32 policy additive logits (0 on masked padding)."""
++        mask = batch.candidate_mask
++        weight = mask.float()
++        feed_count = weight.sum(dim=1, keepdim=True).clamp_min(1.0)
++
++        f4 = _clean_masked_float(batch.candidate_numeric[..., F4_INDEX], mask)
++        f4_asinh = torch.asinh(f4)
++        mean_f = (f4 * weight).sum(dim=1, keepdim=True) / feed_count
++        var_f = (((f4 - mean_f) * weight) ** 2).sum(dim=1, keepdim=True) / feed_count
++        f4_fz = torch.where(mask, (f4 - mean_f) / (var_f.sqrt() + 1e-4), torch.zeros_like(f4))
++
++        cat_raw = batch.candidate_category.long()
++        cat_clean = torch.where(mask, cat_raw, torch.full_like(cat_raw, -1))
++        same_cat = ((cat_clean[:, :, None] == cat_clean[:, None, :]) & mask[:, :, None] & mask[:, None, :]).float()
++        cat_count = same_cat.sum(dim=-1)
++        cat_denom = cat_count.clamp_min(1.0)
++        mean_c = (same_cat * f4[:, None, :]).sum(dim=-1) / cat_denom
++        var_c = (same_cat * (f4[:, None, :] - mean_c[:, :, None]) ** 2).sum(dim=-1) / cat_denom
++        f4_cz = torch.where(mask & (cat_count > 1.0), (f4 - mean_c) / (var_c.sqrt() + 1e-4), torch.zeros_like(f4))
++
++        has_luo = self.luo_col is not None and batch.inputs.shape[-1] > self.luo_col
++        if has_luo:
++            luo = _clean_masked_float(batch.inputs[..., self.luo_col], mask)
++            is_cold = (mask & (luo <= 1e-6)).float()
++        else:
++            luo = torch.zeros_like(f4)
++            f5_raw = batch.candidate_numeric[..., F5_INDEX].float()
++            f5_nonpos = (~torch.isfinite(f5_raw)) | (f5_raw <= 0.0)
++            is_cold = (mask & f5_nonpos).float()
++
++        if self.pop_col is not None and batch.inputs.shape[-1] > self.pop_col:
++            pop = _clean_masked_float(batch.inputs[..., self.pop_col], mask)
++        else:
++            pop = torch.zeros_like(f4)
++
++        log_cat_cnt = torch.where(mask, torch.log1p(cat_count), torch.zeros_like(cat_count))
++
++        cat_idx = torch.where(mask, cat_raw.clamp(0, N_CATEGORIES - 1), torch.zeros_like(cat_raw))
++        cat_vec = self.cat_emb(cat_idx).float()
++
++        feat = torch.cat(
++            [
++                torch.stack([f4_asinh, f4_fz, f4_cz, luo, pop, is_cold, log_cat_cnt], dim=-1),
++                cat_vec,
++            ],
++            dim=-1,
++        )
++        out = self.mlp(self.norm(feat)).squeeze(-1).float()
++        return torch.where(mask, out, torch.zeros_like(out))
++
++
++class DynamicTournamentK48(nn.Module):
++    """2-stage Dynamic 2D Pairwise Tournament over top-``K`` (``K=48``) finalists per feed.
++
++    1. Selects up to ``K = min(top_k, M)`` finalists per feed from ``s_coarse.detach()``
++       (masked with ``-1e9`` on padding) without differentiating through index selection.
++    2. Builds compact dynamic 2D pair features ``[B, K, K, 38] -> Linear -> RMSNorm -> GELU``
++       of shape ``[B, K, K, 32]`` from lightweight ``Linear(d, 16)`` projections
++       ``[h_i - h_j, h_i * h_j]``, ``tanh((s_i - s_j) / 2)``, ``I(cat_i == cat_j)``,
++       ``cos(e_i, e_j)``, and ``asinh(fk_i - fk_j)`` for ``f1, f2, f4``.
++    3. Runs one compact Dynamic Pair-to-Node Tournament Attention layer over the ``K``
++       finalists (pair-biased MHSA + rival ``mean``/``max`` pooling over ``j != i``)
++       into a zero-initialized output head producing ``delta_k [B, K]``.
++    4. Smoothly eliminates the ``48/49`` boundary jump whenever a feed has ``> top_k`` real
++       candidates: multiplies by a cosine rank taper (``1.0`` on ``0..31``, cosine decay
++       across ``32..46``, strict ``0.0`` at rank ``47``) with weighted zero-sum projection
++       so ``delta_k[r=47] == 0.0``, ``sum(delta_k) == 0.0``, and ``|delta_k| <= cap``.
++    5. Returns ``s_final = s_coarse.scatter_add(1, top_idx, delta_k)`` (exact ``0.0``
++       diff to ``s_coarse`` at step 0).
++    """
++
++    def __init__(
++        self,
++        d_model: int,
++        n_heads: int,
++        top_k: int = 48,
++        pair_dim: int = 32,
++        proj_dim: int = TOURNAMENT_PROJ_DIM,
++        delta_cap: float = 1.5,
++        dropout: float = 0.0,
++    ):
++        super().__init__()
++        if d_model % n_heads != 0:
++            raise ValueError(f"d_model ({d_model}) must be divisible by n_heads ({n_heads})")
++        self.d_model = d_model
++        self.n_heads = n_heads
++        self.top_k = top_k
++        self.pair_dim = pair_dim
++        self.proj_dim = proj_dim
++        self.delta_cap = float(delta_cap)
++        self.dropout_p = float(dropout)
++
++        self.h_norm = nn.LayerNorm(d_model)
++        self.h_diff_proj = nn.Linear(d_model, proj_dim, bias=False)
++        self.h_prod_proj = nn.Linear(d_model, proj_dim)
++
++        pair_in_dim = 2 * proj_dim + 6
++        self.pair_linear = nn.Linear(pair_in_dim, pair_dim)
++        self.pair_norm = RMSNorm(pair_dim)
++
++        self.pair_to_bias = nn.Linear(pair_dim, n_heads, bias=False)
++        self.q_proj = nn.Linear(d_model, d_model)
++        self.k_proj = nn.Linear(d_model, d_model, bias=False)
++        self.v_proj = nn.Linear(d_model, d_model)
++        self.o_proj = nn.Linear(d_model, d_model)
++        self.attn_norm = nn.LayerNorm(d_model)
++
++        out_hidden = max(pair_dim * 2, 64)
++        self.out_mlp = nn.Sequential(
++            nn.LayerNorm(d_model + 2 * pair_dim),
++            nn.Linear(d_model + 2 * pair_dim, out_hidden),
++            nn.GELU(),
++            nn.Linear(out_hidden, 1, bias=False),
++        )
++        nn.init.zeros_(self.out_mlp[3].weight)
++
++    @staticmethod
++    def boundary_taper(top_k: int, k_eff: int, device: torch.device) -> Tensor:
++        """Smooth cosine rank taper ``[k_eff]``: ``1.0`` on ``0..31``, cosine decay to strict ``0.0`` at ``top_k-1``."""
++        ranks = torch.arange(k_eff, device=device, dtype=torch.float32)
++        if top_k <= 1:
++            return torch.ones(k_eff, device=device, dtype=torch.float32)
++        flat_end = (2 * int(top_k)) // 3
++        r0 = max(0, flat_end - 1)
++        r1 = int(top_k) - 1
++        span = max(1, r1 - r0)
++        progress = ((ranks - float(r0)) / float(span)).clamp(0.0, 1.0)
++        taper = 0.5 * (1.0 + torch.cos(math.pi * progress))
++        taper = torch.where(ranks <= r0, torch.ones_like(taper), taper)
++        taper = torch.where(ranks >= r1, torch.zeros_like(taper), taper)
++        return taper
++
++    def forward(
++        self,
++        token: Tensor,
++        s_coarse: Tensor,
++        batch: Batch,
++        *,
++        return_details: bool = False,
++    ) -> Tensor | tuple[Tensor, Tensor, Tensor, Tensor]:
++        """Compute refined scores ``s_final [B, M]`` (or ``(s_final, delta_k, top_idx, top_mask)``)."""
++        mask = batch.candidate_mask
++        bsz, m_cand = mask.shape
++        device = mask.device
++        s_coarse_f = s_coarse.float()
++        if bsz == 0 or m_cand == 0:
++            if return_details:
++                empty_f = torch.zeros((bsz, 0), dtype=torch.float32, device=device)
++                empty_i = torch.zeros((bsz, 0), dtype=torch.long, device=device)
++                empty_b = torch.zeros((bsz, 0), dtype=torch.bool, device=device)
++                return s_coarse_f, empty_f, empty_i, empty_b
++            return s_coarse_f
++
++        k_eff = min(self.top_k, m_cand)
++
++        with torch.no_grad():
++            sel_scores = torch.where(
++                mask,
++                torch.nan_to_num(s_coarse_f.detach(), nan=-1e8, posinf=1e8, neginf=-1e8),
++                torch.full_like(s_coarse_f, -1e9),
++            )
++            if m_cand <= self.top_k:
++                top_idx = torch.arange(m_cand, device=device, dtype=torch.long)[None, :].expand(bsz, m_cand)
++            else:
++                _, top_idx = torch.topk(sel_scores, k=k_eff, dim=1, largest=True, sorted=True)
++            top_mask = mask.gather(1, top_idx)
++            pair_valid = top_mask[:, :, None] & top_mask[:, None, :]
++
++            has_cutoff = mask.sum(dim=1, keepdim=True) > self.top_k
++            taper_1d = self.boundary_taper(self.top_k, k_eff, device)
++            taper = torch.where(
++                has_cutoff,
++                taper_1d[None, :].expand(bsz, k_eff),
++                torch.ones((bsz, k_eff), device=device, dtype=torch.float32),
++            )
++            taper_w = torch.where(top_mask, taper, torch.zeros_like(taper))
++
++        with full_precision(token):
++            idx_d = top_idx[..., None].expand(-1, -1, self.d_model)
++            h_k = token.float().gather(1, idx_d)
++            h_k = torch.where(top_mask[..., None], h_k, torch.zeros_like(h_k))
++            h_in = torch.where(top_mask[..., None], self.h_norm(h_k), torch.zeros_like(h_k))
++
++            s_k = torch.where(top_mask, s_coarse_f.gather(1, top_idx), torch.zeros((bsz, k_eff), dtype=torch.float32, device=device))
++
++            # Dynamic latent pairwise terms via lightweight Linear(d, 16).
++            u_diff = self.h_diff_proj(h_in)
++            u_diff = torch.where(top_mask[..., None], u_diff, torch.zeros_like(u_diff))
++            u_prod = self.h_prod_proj(h_in)
++            u_prod = torch.where(top_mask[..., None], u_prod, torch.zeros_like(u_prod))
++            pair_diff = u_diff[:, :, None, :] - u_diff[:, None, :, :]
++            pair_prod = u_prod[:, :, None, :] * u_prod[:, None, :, :]
++
++            # Dynamic coarse score margin + static pairwise descriptors inside K finalists.
++            ds_coarse = torch.tanh((s_k[:, :, None] - s_k[:, None, :]) / 2.0)
++
++            cat_k = torch.where(
++                top_mask,
++                batch.candidate_category.gather(1, top_idx).long(),
++                torch.full((bsz, k_eff), -1, dtype=torch.long, device=device),
++            )
++            same_cat = ((cat_k[:, :, None] == cat_k[:, None, :]) & pair_valid).float()
++
++            emb_dim = batch.candidate_unit.shape[-1]
++            idx_e = top_idx[..., None].expand(-1, -1, emb_dim)
++            cu_raw = torch.nan_to_num(batch.candidate_unit.float().gather(1, idx_e), nan=0.0, posinf=0.0, neginf=0.0)
++            no_emb_k = batch.candidate_no_embedding.gather(1, top_idx)
++            has_emb_k = top_mask & (~no_emb_k) & (cu_raw.square().sum(dim=-1) > 0.0)
++            cu_k = torch.where(has_emb_k[..., None], cu_raw, torch.zeros_like(cu_raw))
++            pair_emb = has_emb_k[:, :, None] & has_emb_k[:, None, :]
++            with tf32_matmul(False):
++                cos_raw = torch.bmm(cu_k, cu_k.transpose(1, 2)).clamp(-1.0, 1.0)
++            cos_ij = torch.where(pair_emb, cos_raw, torch.zeros_like(cos_raw))
++
++            f_diffs: list[Tensor] = []
++            for f_idx in (F1_INDEX, F2_INDEX, F4_INDEX):
++                fk = _clean_masked_float(batch.candidate_numeric[..., f_idx].gather(1, top_idx), top_mask)
++                fd = torch.asinh(fk[:, :, None] - fk[:, None, :])
++                f_diffs.append(torch.where(pair_valid, fd, torch.zeros_like(fd)))
++
++            scalar_pairs = torch.stack([ds_coarse, same_cat, cos_ij, f_diffs[0], f_diffs[1], f_diffs[2]], dim=-1)
++            pair_in = torch.cat([pair_diff, pair_prod, scalar_pairs], dim=-1)
++            pair_in = torch.where(pair_valid[..., None], pair_in, torch.zeros_like(pair_in))
++
++            pair_repr = F.gelu(self.pair_norm(self.pair_linear(pair_in)))
++            pair_repr = torch.where(pair_valid[..., None], pair_repr, torch.zeros_like(pair_repr))
++
++            # 1 compact Dynamic Pair-to-Node Tournament Attention layer over K finalists.
++            dh = self.d_model // self.n_heads
++            pair_bias = self.pair_to_bias(pair_repr).permute(0, 3, 1, 2)  # [B, H, K, K]
++            q = self.q_proj(h_in).view(bsz, k_eff, self.n_heads, dh).transpose(1, 2)
++            k = self.k_proj(h_in).view(bsz, k_eff, self.n_heads, dh).transpose(1, 2)
++            v = self.v_proj(h_in).view(bsz, k_eff, self.n_heads, dh).transpose(1, 2)
++
++            logits = torch.matmul(q, k.transpose(-2, -1)) * (dh ** -0.5) + pair_bias
++            eye_k = torch.eye(k_eff, dtype=torch.bool, device=device)[None, None, :, :]
++            attn_valid = pair_valid[:, None, :, :] | eye_k
++            logits = logits.masked_fill(~attn_valid, float("-inf"))
++            attn_w = torch.softmax(logits, dim=-1)
++            attn_w = torch.where(pair_valid[:, None, :, :], attn_w, torch.zeros_like(attn_w))
++            if self.training and self.dropout_p > 0.0:
++                attn_w = F.dropout(attn_w, p=self.dropout_p, training=True)
++
++            attn_out = torch.matmul(attn_w, v).transpose(1, 2).reshape(bsz, k_eff, self.d_model)
++            attn_out = self.o_proj(attn_out)
++            attn_out = torch.where(top_mask[..., None], attn_out, torch.zeros_like(attn_out))
++            h_ctx = torch.where(top_mask[..., None], self.attn_norm(h_in + attn_out), torch.zeros_like(h_in))
++
++            # Rival mean/max pooling strictly over j != i.
++            off_diag = ~torch.eye(k_eff, dtype=torch.bool, device=device)[None, :, :]
++            opp_mask = pair_valid & off_diag
++            has_opp = opp_mask.any(dim=2)
++            opp_count = opp_mask.float().sum(dim=2, keepdim=True).clamp_min(1.0)
++            pair_opp = torch.where(opp_mask[..., None], pair_repr, torch.zeros_like(pair_repr))
++            opp_mean = torch.where(has_opp[..., None], pair_opp.sum(dim=2) / opp_count, torch.zeros((bsz, k_eff, self.pair_dim), dtype=torch.float32, device=device))
++            pair_for_max = torch.where(opp_mask[..., None], pair_repr, torch.full_like(pair_repr, -1e9))
++            opp_max = torch.where(has_opp[..., None], pair_for_max.max(dim=2).values, torch.zeros((bsz, k_eff, self.pair_dim), dtype=torch.float32, device=device))
++
++            node_feat = torch.cat([h_ctx, opp_mean, opp_max], dim=-1)
++            raw_delta = self.out_mlp(node_feat).squeeze(-1)
++
++            # Smooth 48/49 boundary taper + weighted zero-sum projection: delta_k[r=47]==0, sum==0, |delta_k|<=cap.
++            w_sum = taper_w.sum(dim=1, keepdim=True).clamp_min(1.0)
++            raw_masked = torch.where(top_mask, raw_delta, torch.zeros_like(raw_delta))
++            raw_wmean = (raw_masked * taper_w).sum(dim=1, keepdim=True) / w_sum
++            delta_centered = torch.where(top_mask, raw_masked - raw_wmean, torch.zeros_like(raw_masked))
++            cap = self.delta_cap
++            bounded = torch.where(top_mask, cap * torch.tanh(delta_centered / cap), torch.zeros_like(delta_centered))
++            bounded_wmean = (bounded * taper_w).sum(dim=1, keepdim=True) / w_sum
++            delta_zm = torch.where(
++                top_mask,
++                taper_w * (bounded - bounded_wmean),
++                torch.zeros_like(bounded),
++            )
++            max_abs = delta_zm.abs().amax(dim=1, keepdim=True)
++            scale = cap / max_abs.clamp_min(cap)
++            delta_k = torch.where(top_mask, delta_zm * scale, torch.zeros_like(delta_zm))
++
++            s_final = s_coarse_f.scatter_add(1, top_idx, delta_k)
++
++        if return_details:
++            return s_final, delta_k, top_idx, top_mask
++        return s_final
++
++
++def within_cat_plackett_luce_loss(
++    scores: Tensor,
++    positions: Tensor | None,
++    category: Tensor,
++    mask: Tensor,
++    feed_weight: Tensor,
++    weight: float,
++    max_feeds: int,
++) -> Tensor:
++    """Disentangled full-permutation Plackett-Luce strictly within each ``(feed, category)`` group.
++
++    Candidates with ``mask & (positions >= 0)`` are stably sorted per feed by
++    ``(category, position)``. Every group with ``|G| >= 2`` contributes exact reverse
++    ``logsumexp`` NLL across its prefix positions ``1 .. |G| - 1``. Singletons, feeds
++    without multi-item categories, feeds with ``feed_weight <= 0``, and padded slots
++    contribute zero loss and zero NaN/Inf gradients.
++
++    Divides the weighted feed sum strictly by ``float(max_feeds)`` (matching
++    :func:`ovn_listwise_loss` and :func:`listwise_loss`) instead of ``active_fw.sum()``
++    so long-feed batches and exploration-heavy batches are never up-weighted.
++    """
++    if int(max_feeds) <= 0:
++        raise ValueError(f"max_feeds must be > 0, got {max_feeds!r}")
++    with full_precision(scores):
++        s = scores.float()
++        if positions is None or weight == 0.0:
++            return s.sum() * 0.0
++
++        bsz, m_cand = mask.shape
++        if m_cand <= 1 or bsz == 0:
++            return s.sum() * 0.0
++
++        valid_pos = mask & (positions >= 0)
++        device = s.device
++        max_int = torch.iinfo(torch.long).max
++        with torch.no_grad():
++            pos_key = torch.where(valid_pos, positions.long(), max_int)
++            ord1 = torch.argsort(pos_key, dim=1, descending=False, stable=True)
++            cat_clean = torch.where(valid_pos, category.long(), max_int)
++            cat_ord1 = cat_clean.gather(1, ord1)
++            ord2 = torch.argsort(cat_ord1, dim=1, descending=False, stable=True)
++            perm = ord1.gather(1, ord2)
++
++            v_ord = valid_pos.gather(1, perm)
++            c_ord = cat_clean.gather(1, perm)
++
++            same_group = v_ord[:, :, None] & v_ord[:, None, :] & (c_ord[:, :, None] == c_ord[:, None, :])
++            upper_0 = torch.ones((m_cand, m_cand), dtype=torch.bool, device=device).triu(diagonal=0)[None]
++            upper_1 = torch.ones((m_cand, m_cand), dtype=torch.bool, device=device).triu(diagonal=1)[None]
++            suffix_mask = same_group & upper_0
++            valid_prefix = (same_group & upper_1).any(dim=2)
++            eye = torch.eye(m_cand, dtype=torch.bool, device=device)[None]
++            safe_mask = suffix_mask | eye
++
++        s_ord = torch.where(v_ord, s.gather(1, perm), torch.zeros_like(s))
++        logits_mat = torch.where(valid_prefix[:, :, None], s_ord[:, None, :], torch.zeros_like(s)[:, None, :])
++        logits_mat = logits_mat.masked_fill(~safe_mask, float("-inf"))
++        lse_suffix = torch.logsumexp(logits_mat, dim=2)
++        nll_per_pos = torch.where(valid_prefix, lse_suffix - s_ord, torch.zeros_like(s))
++
++        n_decisions = valid_prefix.float().sum(dim=1)
++        has_decisions = n_decisions > 0.0
++        fw = feed_weight.float().clamp(0.0, 1.0)
++        active_fw = torch.where(has_decisions, fw, torch.zeros_like(fw))
++        feed_nll = torch.where(
++            has_decisions,
++            nll_per_pos.sum(dim=1) / n_decisions.clamp_min(1.0),
++            torch.zeros_like(fw),
++        )
++        return weight * (feed_nll * active_fw).sum() / float(max_feeds)
+diff --git a/avito_ranker/model/ranker.py b/avito_ranker/model/ranker.py
+index f5e33e1..a1a18da 100644
+--- a/avito_ranker/model/ranker.py
++++ b/avito_ranker/model/ranker.py
+@@ -53,7 +53,8 @@ from avito_ranker.model.config import (
+     N_EVENT_TYPES,
+     RankerConfig,
+ )
+-from avito_ranker.model.dense import LagCondFiLM, dense_features
++from avito_ranker.model.dense import LagCondFiLM, dense_features, f5_masked_column_indices
++from avito_ranker.model.pairformer import DynamicTournamentK48, PairwiseEdgeBias, PolicyBiasHead
+ 
+ PRODUCTION_ORDER, RANDOM_ORDER, VALIDATION_DAYS = 0, 1, 2  # rows of the domain embedding
+ 
+@@ -147,6 +148,40 @@ class Ranker(nn.Module):
+             with side_stream(99):
+                 self.lag_cond = LagCondFiLM(n_dense=n_dense, d_model=d)
+ 
++        self._f5_masked_cols: tuple[int, ...] = f5_masked_column_indices(
++            config.view, within_cat=config.within_cat_dense, mask_f5_zero_norm=config.mask_f5_zero_norm
++        )
++        self._policy_luo_col: int | None = input_files.index("it_hist_all_luo") if "it_hist_all_luo" in input_files else None
++        self._policy_pop_col: int | None = input_files.index("seq_cv_pop") if "seq_cv_pop" in input_files else None
++
++        self.pair_edge_bias = None
++        if config.use_pair_edge_bias and config.n_blocks > 0:
++            with side_stream(104):
++                self.pair_edge_bias = PairwiseEdgeBias(
++                    config.n_blocks, config.n_heads, hidden_dim=config.pair_edge_hidden_dim
++                )
++
++        self.policy_bias = None
++        self.pos_aux_head = None
++        if config.use_policy_bias:
++            with side_stream(105):
++                self.policy_bias = PolicyBiasHead(self._policy_luo_col, self._policy_pop_col)
++                self.pos_aux_head = nn.Linear(d, 1)
++                nn.init.normal_(self.pos_aux_head.weight, std=1e-3)
++                nn.init.zeros_(self.pos_aux_head.bias)
++
++        self.dynamic_tournament = None
++        if config.use_dynamic_tournament_k48:
++            with side_stream(106):
++                self.dynamic_tournament = DynamicTournamentK48(
++                    d_model=d,
++                    n_heads=config.n_heads,
++                    top_k=config.tournament_top_k,
++                    pair_dim=config.tournament_pair_dim,
++                    delta_cap=config.tournament_delta_cap,
++                    dropout=config.dropout,
++                )
++
+     def set_dense_scaling(self, mean: Tensor, std: Tensor) -> None:
+         """Store the mean and standard deviation used to standardise the dense block."""
+         self.dense_mean.copy_(mean)
+@@ -169,8 +204,22 @@ class Ranker(nn.Module):
+             self.config.view,
+             dedup_hist=self.config.dedup_hist_dense,
+             within_cat=self.config.within_cat_dense,
++            mask_f5_zero_norm=self.config.mask_f5_zero_norm,
+         )
+ 
++    def standardize_dense(self, batch: Batch, dense: Tensor) -> Tensor:
++        """Standardise raw dense block and keep ``f5 <= 0`` masked columns at exact ``0.0``."""
++        out = ((dense - self.dense_mean) / self.dense_std).clamp(-6, 6)
++        if self._f5_masked_cols:
++            f5 = batch.candidate_numeric[..., 4]
++            f5_pos = torch.isfinite(f5) & (f5 > 0.0) & batch.candidate_mask
++            zero_mask = (~f5_pos)[..., None]
++            idx_list = list(self._f5_masked_cols)
++            zeros = torch.zeros((1, 1, len(idx_list)), dtype=out.dtype, device=out.device)
++            out = out.clone()
++            out[..., idx_list] = torch.where(zero_mask, zeros, out[..., idx_list])
++        return out
++
+     def _domain_vector(self, batch: Batch) -> Tensor:
+         """Each feed's mix of the domain rows ``[B, 1, d]``; without a mix, the inference domain."""
+         mix = batch.domain_mix
+@@ -196,7 +245,8 @@ class Ranker(nn.Module):
+         return context, mask
+ 
+     def forward(self, batch: Batch, dense: Tensor | None = None,
+-                with_position_scores: bool = False) -> Tensor | tuple[Tensor, Tensor]:
++                with_position_scores: bool = False,
++                return_coarse: bool = False) -> Tensor | tuple[Tensor, ...]:
+         """Score the candidates of a batch.
+ 
+         ``dense`` is the raw dense block. The trainer computes it in float32
+@@ -209,7 +259,7 @@ class Ranker(nn.Module):
+         """
+         if dense is None:
+             dense = self.dense_features(batch)
+-        dense = ((dense - self.dense_mean) / self.dense_std).clamp(-6, 6)
++        dense = self.standardize_dense(batch, dense)
+         gamma_hidden = beta_hidden = None
+         if self.lag_cond is not None:
+             if batch.lag_features is None:
+@@ -278,6 +328,11 @@ class Ranker(nn.Module):
+                 tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+             )
+ 
++        pair_biases = None
++        if self.pair_edge_bias is not None:
++            pair_biases = self.pair_edge_bias(batch, compute_dtype=token.dtype)
++            token = token.masked_fill(~batch.candidate_mask[..., None], 0.0)
++
+         # Attention prior of the cross blocks: cosine to the user (key 0) and to each history item.
+         if self.config.fp32_score_arith:
+             with full_precision(candidate):
+@@ -296,6 +351,9 @@ class Ranker(nn.Module):
+                     tie_key=tie_key, candidate_item_id=batch.candidate_item_id,
+                 )
+             edge_bias = None if set_biases is None else set_biases[block_idx]
++            if pair_biases is not None:
++                pb = pair_biases[block_idx]
++                edge_bias = pb if edge_bias is None else (edge_bias + pb if isinstance(edge_bias, Tensor) else pb)
+             token = among_candidates(token, batch.candidate_mask, bias=edge_bias)
+         if not self.set_blocks and self.peer_retrieval is not None:
+             token = token + self.peer_retrieval(
+@@ -313,14 +371,30 @@ class Ranker(nn.Module):
+         # Moving the heads to float32 took an early model from 0.3705 to 0.3736
+         # validation NDCG.
+         with full_precision(token):
+-            score = self.head(token.float()).squeeze(-1) + self.wide(dense.float()).squeeze(-1)
+-            pos_score = (
+-                self.position_head(token.float()).squeeze(-1)
+-                if with_position_scores and self.config.fp32_score_arith
+-                else None
+-            )
++            score_coarse = self.head(token.float()).squeeze(-1) + self.wide(dense.float()).squeeze(-1)
++            if self.dynamic_tournament is not None:
++                score = self.dynamic_tournament(token, score_coarse, batch)
++            else:
++                score = score_coarse
++            if with_position_scores and self.policy_bias is not None:
++                assert self.pos_aux_head is not None
++                pos_score = (
++                    score.detach()
++                    + self.pos_aux_head(token.float()).squeeze(-1)
++                    + self.policy_bias(batch)
++                )
++            else:
++                pos_score = (
++                    self.position_head(token.float()).squeeze(-1)
++                    if with_position_scores and self.config.fp32_score_arith
++                    else None
++                )
+         if with_position_scores:
+             if pos_score is None:
+                 pos_score = self.position_head(token).squeeze(-1).float()
++            if return_coarse:
++                return score.float(), pos_score.float(), score_coarse.float()
+             return score.float(), pos_score.float()
++        if return_coarse:
++            return score.float(), score_coarse.float()
+         return score.float()
+diff --git a/avito_ranker/training/clean_function_matching.py b/avito_ranker/training/clean_function_matching.py
+index e695e89..d05724c 100644
+--- a/avito_ranker/training/clean_function_matching.py
++++ b/avito_ranker/training/clean_function_matching.py
+@@ -640,6 +640,7 @@ def clean_fm_step_loss(
+     generator: torch.Generator | None = None,
+     loss_type: str = "listwise",
+     softclone_alpha: float = 1.0,
++    aux_norm_by_max_feeds: bool = False,
+ ) -> tuple[Tensor, Batch, Tensor]:
+     """Run one full Clean Online Function Matching training loss step.
+ 
+@@ -698,5 +699,7 @@ def clean_fm_step_loss(
+             feed_weight,
+             position_temperature,
+             position_loss_weight,
++            max_feeds=max_feeds,
++            norm_by_max_feeds=aux_norm_by_max_feeds,
+         )
+     return loss, sub_batch, fm_applied
+diff --git a/avito_ranker/training/cooldown.py b/avito_ranker/training/cooldown.py
+index b375570..576fb00 100644
+--- a/avito_ranker/training/cooldown.py
++++ b/avito_ranker/training/cooldown.py
+@@ -16,6 +16,7 @@ the val and test regime in two ways:
+ """
+ from __future__ import annotations
+ 
++import math
+ import numpy as np
+ 
+ from avito_ranker.data.loader import SplitTensors
+@@ -36,6 +37,12 @@ def position_weight(schedule: Schedule, step: int, start: float, end: float) ->
+     return end + (start - end) * schedule.decay_left(step)
+ 
+ 
++def cosine_position_weight(step: int, total_steps: int, start: float, end: float) -> float:
++    """Cosine decay from ``start`` at step 0 down to ``end`` on the final step."""
++    progress = min(max(step / max(1, total_steps - 1), 0.0), 1.0)
++    return end + 0.5 * (start - end) * (1.0 + math.cos(math.pi * progress))
++
++
+ class ExplorationBatches:
+     """Batches of exploration feeds that replace some of the regular batches in the cooldown.
+ 
+diff --git a/avito_ranker/training/finetune.py b/avito_ranker/training/finetune.py
+index 6314194..a22225b 100644
+--- a/avito_ranker/training/finetune.py
++++ b/avito_ranker/training/finetune.py
+@@ -80,7 +80,7 @@ from avito_ranker.metrics import ndcg
+ from avito_ranker.model import Checkpoint, Ranker, build_ranker
+ from avito_ranker.model.inputs import InputView
+ from avito_ranker.paths import recipe_dir
+-from avito_ranker.training.loss import LOSS_TYPES, mean_listwise_loss, mean_ovn_loss
++from avito_ranker.training.loss import LOSS_TYPES, listwise_loss, mean_listwise_loss, mean_ovn_loss, ovn_listwise_loss
+ from avito_ranker.training.predict import predict, tf32_matmul
+ 
+ SEED_STRIDE = 1000  # fold k, seed s runs under seed 1000 k + s, as the stored runs did
+@@ -105,6 +105,7 @@ class FinetuneRecipe:
+     max_candidates: int
+     loss_type: str = "listwise"
+     softclone_alpha: float = 1.0
++    loss_max_feeds: int | None = None
+ 
+     def __post_init__(self) -> None:
+         if self.loss_type not in LOSS_TYPES:
+@@ -113,6 +114,8 @@ class FinetuneRecipe:
+             raise ValueError(f"softclone_alpha must be in (0, 1], got {self.softclone_alpha!r}")
+         if self.softclone_alpha < 1.0 and self.loss_type != "ovn":
+             raise ValueError("softclone_alpha < 1.0 requires loss_type='ovn'")
++        if self.loss_max_feeds is not None and int(self.loss_max_feeds) <= 0:
++            raise ValueError(f"loss_max_feeds must be > 0, got {self.loss_max_feeds!r}")
+ 
+ 
+ def default_recipe_file() -> Path:
+@@ -249,6 +252,9 @@ def train_fold_model(checkpoint: Checkpoint, val: SplitTensors, training_feeds:
+     steps_per_epoch = len(val.plan_batches(training_feeds, recipe.max_candidates, recipe.max_feeds))
+     total_steps = steps_per_epoch * recipe.epochs
+     average_from = int(recipe.ema_start_epoch * steps_per_epoch)
++    effective_max_feeds = recipe.loss_max_feeds
++    if effective_max_feeds is None and getattr(checkpoint.config, "aux_norm_by_max_feeds", False):
++        effective_max_feeds = 512
+     average = None
+     step = 0
+     for _ in range(recipe.epochs):
+@@ -260,19 +266,35 @@ def train_fold_model(checkpoint: Checkpoint, val: SplitTensors, training_feeds:
+             dense = model.dense_features(batch)  # float32, outside mixed precision
+             with torch.autocast(val.device.type, dtype=torch.bfloat16):
+                 scores = model(batch, dense)
+-            loss = (
+-                mean_ovn_loss(
+-                    scores,
+-                    batch.target,
+-                    batch.candidate_mask,
+-                    softclone_alpha=recipe.softclone_alpha,
+-                    candidate_unit=batch.candidate_unit,
+-                    candidate_category=batch.candidate_category,
+-                    candidate_no_embedding=batch.candidate_no_embedding,
++            if effective_max_feeds is not None:
++                loss = (
++                    ovn_listwise_loss(
++                        scores,
++                        batch.target,
++                        batch.candidate_mask,
++                        int(effective_max_feeds),
++                        softclone_alpha=recipe.softclone_alpha,
++                        candidate_unit=batch.candidate_unit,
++                        candidate_category=batch.candidate_category,
++                        candidate_no_embedding=batch.candidate_no_embedding,
++                    )
++                    if recipe.loss_type == "ovn"
++                    else listwise_loss(scores, batch.target, batch.candidate_mask, int(effective_max_feeds))
++                )
++            else:
++                loss = (
++                    mean_ovn_loss(
++                        scores,
++                        batch.target,
++                        batch.candidate_mask,
++                        softclone_alpha=recipe.softclone_alpha,
++                        candidate_unit=batch.candidate_unit,
++                        candidate_category=batch.candidate_category,
++                        candidate_no_embedding=batch.candidate_no_embedding,
++                    )
++                    if recipe.loss_type == "ovn"
++                    else mean_listwise_loss(scores, batch.target, batch.candidate_mask)
+                 )
+-                if recipe.loss_type == "ovn"
+-                else mean_listwise_loss(scores, batch.target, batch.candidate_mask)
+-            )
+             optimizer.zero_grad(set_to_none=True)
+             loss.backward()
+             torch.nn.utils.clip_grad_norm_(model.parameters(), recipe.gradient_clip)
+diff --git a/avito_ranker/training/loss.py b/avito_ranker/training/loss.py
+index 142a198..eaff4de 100644
+--- a/avito_ranker/training/loss.py
++++ b/avito_ranker/training/loss.py
+@@ -209,16 +209,34 @@ def mean_ovn_loss(
+     return per_feed.sum() / active.float().sum().clamp_min(1e-6)
+ 
+ 
+-def production_order_loss(position_scores: Tensor, positions: Tensor, mask: Tensor, feed_weight: Tensor,
+-                          temperature: float, weight: float) -> Tensor:
+-    """``weight`` times the feed-weighted mean of the listwise cross-entropy toward the production order.
++def production_order_loss(
++    position_scores: Tensor,
++    positions: Tensor,
++    mask: Tensor,
++    feed_weight: Tensor,
++    temperature: float,
++    weight: float,
++    *,
++    max_feeds: int | None = None,
++    norm_by_max_feeds: bool = False,
++) -> Tensor:
++    """``weight`` times the listwise cross-entropy toward the production order.
+ 
+     The target of a feed is ``softmax(-position / temperature)``: the
+     candidate the production system showed first gets the most mass, with a
+     top-heavy decay like that of the metric. ``feed_weight`` [B] is ``1 - p``
+     with ``p`` the feed's exploration probability.
++
++    When ``norm_by_max_feeds=True``, divides ``(per_feed * feed_weight).sum()``
++    by ``float(max_feeds)`` (matching :func:`ovn_listwise_loss` and
++    :func:`listwise_loss`) instead of ``feed_weight.sum()``, removing the
++    up-weighting of batches with fewer, longer feeds.
+     """
+     target = torch.softmax((-positions.float() / temperature).masked_fill(~mask, PADDING_LOGIT), 1) * mask
+     log_p = torch.log_softmax(position_scores.masked_fill(~mask, PADDING_LOGIT), 1)
+     per_feed = -(target * log_p).sum(1)
++    if norm_by_max_feeds:
++        if max_feeds is None or int(max_feeds) <= 0:
++            raise ValueError(f"norm_by_max_feeds=True requires max_feeds > 0, got {max_feeds!r}")
++        return weight * (per_feed * feed_weight).sum() / float(max_feeds)
+     return weight * (per_feed * feed_weight).sum() / feed_weight.sum().clamp_min(1e-6)
+diff --git a/avito_ranker/training/train.py b/avito_ranker/training/train.py
+index f65a3be..f598133 100644
+--- a/avito_ranker/training/train.py
++++ b/avito_ranker/training/train.py
+@@ -88,6 +88,7 @@ from avito_ranker.model import (
+     save_checkpoint,
+ )
+ from avito_ranker.model.batch import Batch
++from avito_ranker.model.pairformer import within_cat_plackett_luce_loss
+ from avito_ranker.paths import path
+ from avito_ranker.training.clean_function_matching import (
+     FMConfig,
+@@ -96,6 +97,7 @@ from avito_ranker.training.clean_function_matching import (
+ )
+ from avito_ranker.training.cooldown import (
+     ExplorationBatches,
++    cosine_position_weight,
+     exploration_pool,
+     position_weight,
+ )
+@@ -149,6 +151,9 @@ class TrainingRecipe:
+     fm_teacher_checkpoints: tuple[str, ...] = ()
+     loss_type: str = "listwise"
+     softclone_alpha: float = 1.0
++    aux_norm_by_max_feeds: bool = False
++    use_within_cat_pl: bool = False
++    position_decay: str = "cooldown"
+ 
+     @classmethod
+     def read(cls, file: str | Path) -> TrainingRecipe:
+@@ -169,6 +174,11 @@ class TrainingRecipe:
+             raise ValueError(f"{file}: softclone_alpha must be in (0, 1], got {softclone_alpha!r}")
+         if softclone_alpha < 1.0 and loss_type != "ovn":
+             raise ValueError(f"{file}: softclone_alpha < 1.0 requires loss_type='ovn'")
++        aux_norm_by_max_feeds = bool(targets.get("aux_norm_by_max_feeds", model.aux_norm_by_max_feeds))
++        use_within_cat_pl = bool(targets.get("use_within_cat_pl", False))
++        position_decay = str(targets.get("position_decay", "cooldown"))
++        if position_decay not in ("cooldown", "cosine"):
++            raise ValueError(f"{file}: unsupported targets.position_decay {position_decay!r}, expected 'cooldown' or 'cosine'")
+         recipe = cls(
+             name=file.stem,
+             model_recipe=table["model"],
+@@ -198,6 +208,9 @@ class TrainingRecipe:
+             fm_teacher_checkpoints=tuple(fm.get("teacher_checkpoints", ())),
+             loss_type=loss_type,
+             softclone_alpha=softclone_alpha,
++            aux_norm_by_max_feeds=aux_norm_by_max_feeds,
++            use_within_cat_pl=use_within_cat_pl,
++            position_decay=position_decay,
+         )
+         if recipe.fm_prob == 0.0 and (recipe.teacher is None) != (recipe.teacher_weight == 0):
+             raise ValueError(f"{file}: a teacher needs a positive teacher_weight, "
+@@ -218,6 +231,12 @@ class TrainingRecipe:
+             skip.add("loss_type")
+         if self.softclone_alpha == 1.0:
+             skip.add("softclone_alpha")
++        if not self.aux_norm_by_max_feeds:
++            skip.add("aux_norm_by_max_feeds")
++        if not self.use_within_cat_pl:
++            skip.add("use_within_cat_pl")
++        if self.position_decay == "cooldown":
++            skip.add("position_decay")
+         values = {key: value for key, value in asdict(self).items() if key not in skip}
+         return {"recipe": self.name, "width": self.model.d_model, **values}
+ 
+@@ -320,38 +339,74 @@ def training_loss(model: Ranker, batch: Batch, recipe: TrainingRecipe, teacher:
+             generator=fm_generator,
+             loss_type=recipe.loss_type,
+             softclone_alpha=recipe.softclone_alpha,
++            aux_norm_by_max_feeds=recipe.aux_norm_by_max_feeds,
+         )
+         return loss
+     dense = model.dense_features(batch)
++    use_coarse = getattr(model, "dynamic_tournament", None) is not None
+     with torch.autocast(batch.device.type, dtype=torch.bfloat16):
+-        scores, position_scores = model(batch, dense, with_position_scores=True)
++        if use_coarse:
++            scores, position_scores, coarse_scores = model(
++                batch, dense, with_position_scores=True, return_coarse=True
++            )
++        else:
++            scores, position_scores = model(batch, dense, with_position_scores=True)
++            coarse_scores = None
+     mask = batch.candidate_mask
+     target = batch.target
+     if recipe.loss_type not in LOSS_TYPES:
+         raise ValueError(f"unsupported loss_type {recipe.loss_type!r}, expected one of {LOSS_TYPES}")
+-    if recipe.loss_type == "ovn":
+-        loss = ovn_listwise_loss(
+-            scores,
+-            target,
+-            mask,
+-            recipe.max_feeds,
+-            softclone_alpha=recipe.softclone_alpha,
+-            candidate_unit=batch.candidate_unit,
+-            candidate_category=batch.candidate_category,
+-            candidate_no_embedding=batch.candidate_no_embedding,
+-        )
+-        if teacher is not None:
+-            soft_teacher = distillation_target(target, teacher[batch.candidate_row], mask, 1.0)
+-            loss = (1.0 - recipe.teacher_weight) * loss + recipe.teacher_weight * listwise_loss(
+-                scores, soft_teacher, mask, recipe.max_feeds
++
++    def _main_loss(pred_scores: Tensor) -> Tensor:
++        if recipe.loss_type == "ovn":
++            base = ovn_listwise_loss(
++                pred_scores,
++                target,
++                mask,
++                recipe.max_feeds,
++                softclone_alpha=recipe.softclone_alpha,
++                candidate_unit=batch.candidate_unit,
++                candidate_category=batch.candidate_category,
++                candidate_no_embedding=batch.candidate_no_embedding,
+             )
++            if teacher is not None:
++                soft_teacher = distillation_target(target, teacher[batch.candidate_row], mask, 1.0)
++                base = (1.0 - recipe.teacher_weight) * base + recipe.teacher_weight * listwise_loss(
++                    pred_scores, soft_teacher, mask, recipe.max_feeds
++                )
++            return base
++        tgt = distillation_target(target, teacher[batch.candidate_row], mask, recipe.teacher_weight) if teacher is not None else target
++        return listwise_loss(pred_scores, tgt, mask, recipe.max_feeds)
++
++    if coarse_scores is not None:
++        loss = 0.5 * _main_loss(coarse_scores) + 0.5 * _main_loss(scores)
+     else:
+-        if teacher is not None:
+-            target = distillation_target(target, teacher[batch.candidate_row], mask, recipe.teacher_weight)
+-        loss = listwise_loss(scores, target, mask, recipe.max_feeds)
++        loss = _main_loss(scores)
++
+     feed_weight = 1 - exploration[batch.feed_index]
+-    return loss + production_order_loss(position_scores, batch.position, mask, feed_weight,
+-                                        recipe.position_temperature, position_loss_weight)
++    aux_loss = (
++        within_cat_plackett_luce_loss(
++            position_scores,
++            batch.position,
++            batch.candidate_category,
++            mask,
++            feed_weight,
++            position_loss_weight,
++            recipe.max_feeds,
++        )
++        if recipe.use_within_cat_pl
++        else production_order_loss(
++            position_scores,
++            batch.position,
++            mask,
++            feed_weight,
++            recipe.position_temperature,
++            position_loss_weight,
++            max_feeds=recipe.max_feeds,
++            norm_by_max_feeds=recipe.aux_norm_by_max_feeds,
++        )
++    )
++    return loss + aux_loss
+ 
+ 
+ def holdout_ndcg(model: Ranker, train: SplitTensors, holdout: np.ndarray, holdout_rows: np.ndarray) -> float:
+@@ -464,6 +519,7 @@ def _prepare_run(recipe: TrainingRecipe, seed: int, device: torch.device, log: R
+     model.set_dense_scaling(*dense_statistics(
+         train, feeds, config.view,
+         dedup_hist=config.dedup_hist_dense, within_cat=config.within_cat_dense,
++        mask_f5_zero_norm=config.mask_f5_zero_norm,
+     ))
+     train.set_domain_mix(exploration_np)
+     exploration = torch.from_numpy(exploration_np).to(device)
+@@ -515,7 +571,11 @@ def _run_steps(run: Run, recipe: TrainingRecipe, log: RunLog) -> tuple[Ranker, n
+         if schedule.in_cooldown(step) and explorer.replaces():
+             batch_feeds = explorer.next()
+         batch = train.gather(batch_feeds, with_positions=True)
+-        weight = position_weight(schedule, step, recipe.position_weight, recipe.position_weight_end)
++        weight = (
++            cosine_position_weight(step, total, recipe.position_weight, recipe.position_weight_end)
++            if recipe.position_decay == "cosine"
++            else position_weight(schedule, step, recipe.position_weight, recipe.position_weight_end)
++        )
+         if run.online_teacher is not None and recipe.fm_prob > 0.0:
+             loss = training_loss(model, batch, recipe, run.teacher, run.exploration, weight,
+                                  online_teacher=run.online_teacher, fm_generator=run.fm_generator)
+diff --git a/configs/recipes/finetune.toml b/configs/recipes/finetune.toml
+index 9af198f..3854a74 100644
+--- a/configs/recipes/finetune.toml
++++ b/configs/recipes/finetune.toml
+@@ -24,3 +24,4 @@ max_feeds = 128
+ max_candidates = 8192
+ loss_type = "ovn"
+ softclone_alpha = 0.25
++loss_max_feeds = 512
+diff --git a/tests/test_pairformer_v3_v2.py b/tests/test_pairformer_v3_v2.py
+new file mode 100644
+index 0000000..764b063
+--- /dev/null
++++ b/tests/test_pairformer_v3_v2.py
+@@ -0,0 +1,581 @@
++"""CPU unit & integration tests for PairFormer-v3 K=48 v2 (s997):
++1. Smooth cosine boundary taper at rank 48 in DynamicTournamentK48 (0 discontinuity at 48/49).
++2. Strict f5 > 0 dense_statistics & post-standardisation exact 0.0 mask (n_dense=111 roundtrip).
++3. Decoupled WCPL pos_aux_head (score.detach() + pos_aux_head(final_h) + policy_bias).
++4. / max_feeds = 512 denominator parity across WCPL, production_order_loss, and finetune_full.
++5. Full plds8 KD (between_cat_kd == 1.0, NO kd_within_cat_only, NO PopMask48) + cosine WCPL decay.
++"""
++from __future__ import annotations
++
++import json
++import math
++from pathlib import Path
++
++import numpy as np
++import polars as pl
++import pytest
++import torch
++
++from avito_ranker import paths
++from avito_ranker.data.loader import SplitTensors
++from avito_ranker.model import (
++    Batch,
++    Ranker,
++    RankerConfig,
++    build_ranker,
++    dense_features,
++    dense_statistics,
++    load_recipe,
++    read_checkpoint,
++    save_checkpoint,
++)
++from avito_ranker.model.config import N_CATEGORIES, N_EVENT_SOURCES, N_EVENT_TYPES
++from avito_ranker.model.dense import f5_masked_column_indices
++from avito_ranker.model.inputs import InputView
++from avito_ranker.model.pairformer import DynamicTournamentK48, within_cat_plackett_luce_loss
++from avito_ranker.training.cooldown import cosine_position_weight
++from avito_ranker.training.finetune import (
++    FinetuneRecipe,
++    finetune,
++    load_finetune_recipe,
++    load_finetune_splits,
++    train_fold_model,
++)
++from avito_ranker.training.loss import (
++    distillation_target,
++    listwise_loss,
++    ovn_listwise_loss,
++    production_order_loss,
++)
++from avito_ranker.training.optim import build_optimizers
++from avito_ranker.training.predict import predict
++from avito_ranker.training.train import TrainingRecipe, training_loss
++
++REPO = Path(__file__).resolve().parents[1]
++RECIPE_DIR = REPO / "configs" / "recipes"
++ENSEMBLE_DIR = REPO / "configs" / "ensembles"
++
++
++def _synthetic_batch(
++    view: InputView,
++    *,
++    feed_sizes: list[int],
++    m_padded: int | None = None,
++    n_hist: int = 16,
++    seed: int = 17,
++    n_finetune_extras: int = 0,
++    f5_values: torch.Tensor | None = None,
++) -> Batch:
++    g = torch.Generator().manual_seed(seed)
++    bsz = len(feed_sizes)
++    m_pad = max(feed_sizes) if m_padded is None else m_padded
++    slot_m = torch.arange(m_pad)[None, :]
++    cand_mask = slot_m < torch.tensor(feed_sizes)[:, None]
++
++    cand_raw = torch.randn(bsz, m_pad, 128, generator=g) * 15.0
++    cand_unit = cand_raw / cand_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++    cand_no_emb = torch.zeros(bsz, m_pad, dtype=torch.bool)
++    cand_cat = torch.randint(0, 6, (bsz, m_pad), generator=g)
++    cand_num = torch.randn(bsz, m_pad, 5, generator=g)
++    if f5_values is not None:
++        cand_num[..., 4] = f5_values
++    else:
++        cand_num[..., 4] = torch.rand(bsz, m_pad, generator=g) * 10.0 + 0.5
++
++    hist_mask = torch.ones(bsz, n_hist, dtype=torch.bool)
++    hist_raw = torch.randn(bsz, n_hist, 128, generator=g) * 15.0
++    hist_unit = hist_raw / hist_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++    hist_has_emb = hist_mask.clone()
++    hist_cat = torch.randint(0, 6, (bsz, n_hist), generator=g)
++    hist_et = torch.randint(1, N_EVENT_TYPES + 1, (bsz, n_hist), generator=g)
++    hist_es = torch.randint(0, N_EVENT_SOURCES, (bsz, n_hist), generator=g)
++    hist_item_id = torch.randint(1, 200, (bsz, n_hist), generator=g)
++    cand_item_id = torch.arange(1, bsz * m_pad + 1, dtype=torch.long).view(bsz, m_pad) + 1000
++
++    user_raw = torch.randn(bsz, 128, generator=g) * 15.0
++    user_unit = user_raw / user_raw.norm(dim=-1, keepdim=True).clamp_min(1e-3)
++    inputs = torch.rand(bsz, m_pad, view.n_inputs, generator=g) * 2.0
++
++    target = torch.zeros(bsz, m_pad, dtype=torch.float32)
++    for b, m in enumerate(feed_sizes):
++        if m > 0:
++            target[b, 0] = 1.0
++    position = torch.arange(m_pad, dtype=torch.long)[None, :].repeat(bsz, 1)
++
++    ft_extras = torch.randn(bsz, m_pad, n_finetune_extras, generator=g) if n_finetune_extras > 0 else None
++    return Batch(
++        feed_index=torch.arange(bsz, dtype=torch.long),
++        feed_size=torch.tensor(feed_sizes, dtype=torch.long),
++        history_length=torch.full((bsz,), n_hist, dtype=torch.long),
++        is_anonymous=torch.zeros(bsz, dtype=torch.bool),
++        candidate_mask=cand_mask,
++        candidate_row=torch.arange(bsz * m_pad, dtype=torch.long).view(bsz, m_pad),
++        candidate_embedding=cand_raw,
++        candidate_unit=cand_unit,
++        candidate_no_embedding=cand_no_emb,
++        candidate_category=cand_cat,
++        candidate_numeric=cand_num,
++        history_mask=hist_mask,
++        history_unit=hist_unit,
++        history_has_embedding=hist_has_emb,
++        history_category=hist_cat,
++        history_event_type=hist_et,
++        history_event_source=hist_es,
++        user_embedding=user_raw,
++        user_unit=user_unit,
++        inputs=inputs,
++        target=target,
++        position=position,
++        history_item_id=hist_item_id,
++        candidate_item_id=cand_item_id,
++        finetune_extras=ft_extras,
++    )
++
++
++def _pairformer_v3_v2_config(*, d_model: int = 32, n_heads: int = 4) -> RankerConfig:
++    full_ds = load_recipe("full_dualstream")
++    return RankerConfig(
++        view=full_ds.view,
++        d_model=d_model,
++        n_heads=n_heads,
++        n_history_layers=1,
++        n_blocks=2,
++        ffn_multiplier=2,
++        dropout=0.0,
++        retrieval_slots=16,
++        use_dual_stream_ret=True,
++        fp32_score_arith=True,
++        dedup_hist_dense=True,
++        within_cat_dense=True,
++        mask_f5_zero_norm=True,
++        aux_norm_by_max_feeds=True,
++        softclone_alpha=0.25,
++        use_pair_edge_bias=True,
++        pair_edge_hidden_dim=16,
++        use_policy_bias=True,
++        use_dynamic_tournament_k48=True,
++        tournament_top_k=48,
++        tournament_pair_dim=32,
++        tournament_delta_cap=1.5,
++    )
++
++
++def _write_synthetic_split_files(root: Path, split: str, n_feeds: int, rng: np.random.Generator, *, cold_frac: float = 0.7) -> None:
++    n_items = 120
++    sizes = rng.integers(8, 32, n_feeds)
++    lengths = rng.integers(2, 16, n_feeds)
++    users = rng.integers(1, 10, n_feeds)
++    users[rng.random(n_feeds) < 0.2] = 0
++    n_cand, n_hist = int(sizes.sum()), int(lengths.sum())
++
++    flat = root / "flat" / split
++    flat.mkdir(parents=True, exist_ok=True)
++    pl.DataFrame(
++        {
++            "user_id": users.astype(np.int32),
++            "M": sizes.astype(np.int32),
++            "H": lengths.astype(np.int32),
++            "cand_off": np.r_[0, np.cumsum(sizes)[:-1]].astype(np.int64),
++            "hist_off": np.r_[0, np.cumsum(lengths)[:-1]].astype(np.int64),
++        }
++    ).write_parquet(flat / "feeds.parquet")
++
++    f5 = np.where(rng.random(n_cand) < cold_frac, 0.0, rng.uniform(1.0, 200.0, n_cand)).astype(np.float32)
++    arrays = {
++        "user_emb": rng.integers(-60, 60, (n_feeds, 128)).astype(np.int8),
++        "cand_emb_idx": rng.integers(-1, n_items, n_cand).astype(np.int32),
++        "cand_item_id": rng.integers(1, 5000, n_cand).astype(np.int32),
++        "cand_category_id": rng.integers(1, 6, n_cand).astype(np.int8),
++        "hist_emb_idx": rng.integers(-1, n_items, n_hist).astype(np.int32),
++        "hist_item_id": rng.integers(1, 5000, n_hist).astype(np.int32),
++        "hist_category_id": rng.integers(1, 6, n_hist).astype(np.int8),
++        "hist_event_type": rng.integers(1, 11, n_hist).astype(np.int8),
++        "hist_event_source": rng.integers(0, 31, n_hist).astype(np.int8),
++        "cand_f1": rng.normal(0.0, 1.0, n_cand).astype(np.float32),
++        "cand_f2": rng.normal(0.0, 1.0, n_cand).astype(np.float32),
++        "cand_f3": rng.normal(0.0, 1.0, n_cand).astype(np.float32),
++        "cand_f4": rng.normal(0.0, 1.0, n_cand).astype(np.float32),
++        "cand_f5": f5,
++    }
++    if split != "test":
++        targets = np.zeros(n_cand, np.int8)
++        clicked = rng.random(n_feeds) < 0.85
++        offsets = np.r_[0, np.cumsum(sizes)[:-1]]
++        targets[(offsets + rng.integers(0, sizes))[clicked]] = 1
++        arrays["cand_target"] = targets
++    for name, values in arrays.items():
++        np.save(flat / f"{name}.npy", values)
++
++    table = root / "competition" / split / "item_embeddings"
++    table.mkdir(parents=True, exist_ok=True)
++    rng.integers(-60, 60, (n_items, 128)).astype(np.int8).tofile(table / "data.memmap")
++    (table / "data.meta").write_text(json.dumps({"dtype": "int8", "shape": [n_items, 128], "order": "C"}))
++
++    view = load_recipe("full_dualstream").view
++    cache = root / "feature_cache" / split
++    cache.mkdir(parents=True, exist_ok=True)
++    for col in view.columns:
++        vals = rng.uniform(0.0, 5.0, n_cand).astype(np.float32)
++        np.save(cache / f"{col.file}.npy", vals)
++    for extra_idx in range(3):
++        np.save(cache / f"extra_{extra_idx}.npy", rng.normal(0.0, 1.0, n_cand).astype(np.float32))
++
++
++def test_dynamic_tournament_smooth_boundary_taper_and_shapes():
++    taper = DynamicTournamentK48.boundary_taper(48, 48, torch.device("cpu"))
++    assert taper.shape == (48,)
++    assert torch.equal(taper[:32], torch.ones(32))
++    diffs = taper[32:48] - taper[31:47]
++    assert (diffs < 0.0).all()
++    assert taper[47].item() == 0.0
++    assert taper[39].item() == pytest.approx(0.5, abs=1e-6)
++
++    view = load_recipe("full_dualstream").view
++    torch.manual_seed(42)
++    tour = DynamicTournamentK48(d_model=32, n_heads=4, top_k=48, pair_dim=32, delta_cap=1.5)
++
++    # Step-0 exact parity with s_coarse (zero-init output head).
++    batch_350 = _synthetic_batch(view, feed_sizes=[350, 120], m_padded=350, seed=1)
++    tok_350 = torch.randn(2, 350, 32)
++    sc_350 = torch.randn(2, 350)
++    with torch.no_grad():
++        sf0, d0, _, _ = tour(tok_350, sc_350, batch_350, return_details=True)
++    assert torch.equal(sf0, sc_350)
++    assert torch.equal(d0, torch.zeros_like(d0))
++
++    # Activate output head to verify boundary taper and gradients across M=350 and M<48.
++    with torch.no_grad():
++        torch.manual_seed(7)
++        tour.out_mlp[3].weight.normal_(std=0.2)
++
++    tok_350 = torch.randn(2, 350, 32, requires_grad=True)
++    sc_350 = torch.randn(2, 350, requires_grad=True)
++    s_final, delta_k, top_idx, top_mask = tour(tok_350, sc_350, batch_350, return_details=True)
++    assert delta_k.shape == (2, 48)
++    assert top_idx.shape == (2, 48)
++    assert top_mask.all()
++    # Strict 0.0 at rank 47 (48th item), zero-sum across finalists, bounded by delta_cap.
++    assert delta_k[0, 47].item() == 0.0 and delta_k[1, 47].item() == 0.0
++    assert delta_k.sum(dim=1).abs().max().item() < 1e-5
++    assert delta_k.abs().max().item() <= 1.5 + 1e-6
++    assert delta_k[0, :32].abs().mean().item() > delta_k[0, 40:47].abs().mean().item()
++
++    loss_350 = s_final[batch_350.candidate_mask].pow(2).mean()
++    loss_350.backward()
++    assert torch.isfinite(tok_350.grad).all()
++    assert torch.isfinite(sc_350.grad).all()
++    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in tour.parameters())
++
++    # Verify M < 48 and M == 48 and mixed-size padding invariance without NaNs.
++    for m_small in (1, 16, 47, 48):
++        tour.zero_grad(set_to_none=True)
++        b_small = _synthetic_batch(view, feed_sizes=[m_small], m_padded=m_small, seed=10 + m_small)
++        tok_s = torch.randn(1, m_small, 32, requires_grad=True)
++        sc_s = torch.randn(1, m_small, requires_grad=True)
++        sf_s, dk_s, _, _ = tour(tok_s, sc_s, b_small, return_details=True)
++        assert torch.isfinite(sf_s).all()
++        assert dk_s.sum(dim=1).abs().max().item() < 1e-5
++        assert dk_s.abs().max().item() <= 1.5 + 1e-6
++        sf_s.sum().backward()
++        assert torch.isfinite(tok_s.grad).all() and torch.isfinite(sc_s.grad).all()
++
++    # Empty batch M=0 safety.
++    b_empty = _synthetic_batch(view, feed_sizes=[0], m_padded=0, seed=99)
++    sf_e, dk_e, _, _ = tour(torch.zeros(1, 0, 32), torch.zeros(1, 0), b_empty, return_details=True)
++    assert sf_e.shape == (1, 0) and dk_e.shape == (1, 0)
++
++
++def test_f5_masked_dense_statistics_and_n111_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    root = tmp_path / "data"
++    rng = np.random.default_rng(123)
++    _write_synthetic_split_files(root, "train", 30, rng, cold_frac=0.8)
++    _write_synthetic_split_files(root, "val", 12, rng, cold_frac=0.8)
++
++    paths_toml = root / "paths.toml"
++    paths_toml.write_text(
++        f'[data]\nflat = "{(root / "flat").as_posix()}"\n'
++        f'competition = "{(root / "competition").as_posix()}"\n'
++        f'feature_cache = "{(root / "feature_cache").as_posix()}"\n'
++        f'[configs]\nrecipes = "{RECIPE_DIR.as_posix()}"\nensembles = "{ENSEMBLE_DIR.as_posix()}"\n',
++        encoding="utf-8",
++    )
++    monkeypatch.setenv("AVITO_PATHS", str(paths_toml))
++    paths._table.cache_clear()
++    try:
++        from avito_ranker.data.loader import load_split
++
++        cfg = _pairformer_v3_v2_config()
++        assert cfg.n_dense == 111
++        assert RankerConfig.from_dict(cfg.to_dict()) == cfg
++        masked_cols = f5_masked_column_indices(cfg.view, within_cat=True, mask_f5_zero_norm=True)
++        assert masked_cols == (13, 14, 107)
++
++        split = load_split("train", cfg.view, "cpu")
++        all_feeds = np.arange(split.n_feeds)
++        mean, std = dense_statistics(
++            split, all_feeds, cfg.view, n_batches=10, seed=0,
++            dedup_hist=True, within_cat=True, mask_f5_zero_norm=True,
++        )
++        assert mean.shape == (111,) and std.shape == (111,)
++        # f5_rk (col 14) statistics must reflect active f5 > 0 rows (~0.5 mean, ~0.29 std), not 80% zeros.
++        assert mean[14].item() > 0.35
++        assert std[14].item() > 0.20
++
++        model = Ranker(cfg).eval()
++        model.set_dense_scaling(mean, std)
++
++        # Build batch with mixed f5 <= 0, NaN, and positive rows.
++        f5_vals = torch.tensor([[0.0, -3.0, float("nan"), 10.0, 50.0, 200.0, 500.0, 1000.0]])
++        batch = _synthetic_batch(cfg.view, feed_sizes=[8], m_padded=8, f5_values=f5_vals)
++        raw_dense = model.dense_features(batch)
++        assert raw_dense.shape == (1, 8, 111)
++        std_dense = model.standardize_dense(batch, raw_dense)
++
++        for col in masked_cols:
++            assert torch.equal(std_dense[0, :3, col], torch.zeros(3))
++        # Positive f5 rows stay well inside (-6, 6) instead of hitting clamp(6.0).
++        assert std_dense[0, 3:, 14].abs().max().item() < 5.0
++        assert std_dense[0, 0, 110].item() != std_dense[0, 3, 110].item()
++
++        # Checkpoint save/load + ft-outer n_finetune_extras=42 roundtrip preserves n_dense=111 and exact zeroing.
++        ckpt_path = tmp_path / "s997_test.pt"
++        save_checkpoint(ckpt_path, model, step=10)
++        ckpt = read_checkpoint(ckpt_path)
++        assert ckpt.config.n_dense == 111
++        restored = build_ranker(ckpt, n_finetune_extras=42).eval()
++        assert restored.config.n_dense == 111
++        assert torch.equal(restored.standardize_dense(batch, restored.dense_features(batch))[0, :3, list(masked_cols)], torch.zeros(3, 3))
++
++        batch_ft = _synthetic_batch(cfg.view, feed_sizes=[8], m_padded=8, f5_values=f5_vals, n_finetune_extras=42)
++        with torch.no_grad():
++            s_orig = model(batch)
++            s_ft = restored(batch_ft)
++        assert torch.allclose(s_orig, s_ft, atol=1e-6)
++    finally:
++        paths._table.cache_clear()
++
++
++def test_wcpl_decoupled_pos_aux_head_gradients():
++    cfg = _pairformer_v3_v2_config()
++    torch.manual_seed(11)
++    model = Ranker(cfg).train()
++    batch = _synthetic_batch(cfg.view, feed_sizes=[20, 18], m_padded=24, seed=22)
++    dense = model.dense_features(batch)
++    scores, pos_score, coarse_scores = model(batch, dense, with_position_scores=True, return_coarse=True)
++    assert scores.shape == (2, 24) and pos_score.shape == (2, 24) and coarse_scores.shape == (2, 24)
++
++    wcpl = within_cat_plackett_luce_loss(
++        pos_score,
++        batch.position,
++        batch.candidate_category,
++        batch.candidate_mask,
++        torch.tensor([1.0, 0.8]),
++        weight=0.40,
++        max_feeds=512,
++    )
++    assert torch.isfinite(wcpl) and wcpl.item() > 0.0
++    model.zero_grad(set_to_none=True)
++    wcpl.backward()
++
++    # Click score heads and dynamic tournament receive ZERO gradient from WCPL.
++    for prefix in ("head.", "wide.", "dynamic_tournament."):
++        for name, p in model.named_parameters():
++            if name.startswith(prefix) and p.grad is not None:
++                assert float(p.grad.abs().sum()) == 0.0, f"WCPL leaked grad into {name}"
++
++    # Dedicated pos_aux_head, policy_bias, and shared backbone receive finite non-zero gradients.
++    assert model.pos_aux_head is not None
++    assert model.pos_aux_head.weight.grad is not None and float(model.pos_aux_head.weight.grad.abs().sum()) > 0.0
++    assert model.pos_aux_head.bias.grad is not None and float(model.pos_aux_head.bias.grad.abs().sum()) > 0.0
++    assert model.policy_bias is not None
++    assert any(p.grad is not None and float(p.grad.abs().sum()) > 0.0 for p in model.policy_bias.parameters())
++    assert any(
++        p.grad is not None and float(p.grad.abs().sum()) > 0.0
++        for name, p in model.named_parameters()
++        if name.startswith("set_blocks.") or name.startswith("cross_blocks.")
++    )
++
++
++def test_max_feeds_512_denominator_parity_and_finetune_full(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    # 1. WCPL & production_order_loss divide strictly by 512.
++    scores = torch.randn(2, 12, requires_grad=True)
++    pos = torch.arange(12)[None, :].repeat(2, 1)
++    cat = torch.zeros(2, 12, dtype=torch.long)
++    mask = torch.ones(2, 12, dtype=torch.bool)
++    fw = torch.tensor([1.0, 1.0])
++
++    l_wcpl_2 = within_cat_plackett_luce_loss(scores, pos, cat, mask, fw, weight=0.40, max_feeds=512)
++    l_wcpl_4 = within_cat_plackett_luce_loss(
++        scores.repeat(2, 1), pos.repeat(2, 1), cat.repeat(2, 1), mask.repeat(2, 1), fw.repeat(2),
++        weight=0.40, max_feeds=512,
++    )
++    assert l_wcpl_4.item() == pytest.approx(2.0 * l_wcpl_2.item(), rel=1e-6)
++
++    l_prod_2 = production_order_loss(scores, pos, mask, fw, temperature=10.0, weight=0.40, max_feeds=512, norm_by_max_feeds=True)
++    l_prod_4 = production_order_loss(
++        scores.repeat(2, 1), pos.repeat(2, 1), mask.repeat(2, 1), fw.repeat(2),
++        temperature=10.0, weight=0.40, max_feeds=512, norm_by_max_feeds=True,
++    )
++    assert l_prod_4.item() == pytest.approx(2.0 * l_prod_2.item(), rel=1e-6)
++
++    # 2. finetune.toml configures loss_max_feeds = 512 and FinetuneRecipe / train_fold_model use it cleanly.
++    ft_recipe = load_finetune_recipe(RECIPE_DIR / "finetune.toml")
++    assert ft_recipe.loss_type == "ovn"
++    assert ft_recipe.softclone_alpha == pytest.approx(0.25)
++    assert ft_recipe.loss_max_feeds == 512
++
++    root = tmp_path / "ft_data"
++    rng = np.random.default_rng(77)
++    _write_synthetic_split_files(root, "val", 24, rng, cold_frac=0.5)
++    _write_synthetic_split_files(root, "test", 12, rng, cold_frac=0.5)
++    paths_toml = root / "paths.toml"
++    paths_toml.write_text(
++        f'[data]\nflat = "{(root / "flat").as_posix()}"\n'
++        f'competition = "{(root / "competition").as_posix()}"\n'
++        f'feature_cache = "{(root / "feature_cache").as_posix()}"\n'
++        f'[configs]\nrecipes = "{RECIPE_DIR.as_posix()}"\nensembles = "{ENSEMBLE_DIR.as_posix()}"\n',
++        encoding="utf-8",
++    )
++    monkeypatch.setenv("AVITO_PATHS", str(paths_toml))
++    paths._table.cache_clear()
++    try:
++        cfg = _pairformer_v3_v2_config()
++        val, test = load_finetune_splits(cfg.view, "cpu", ("extra_0", "extra_1", "extra_2"))
++        model = Ranker(cfg)
++        mean, std = dense_statistics(val, np.arange(val.n_feeds), cfg.view, n_batches=4, dedup_hist=True, within_cat=True, mask_f5_zero_norm=True)
++        model.set_dense_scaling(mean, std)
++        ckpt_path = tmp_path / "base.pt"
++        save_checkpoint(ckpt_path, model)
++        ckpt = read_checkpoint(ckpt_path)
++
++        # End-to-end finetune with loss_max_feeds=512 & PairFormer-v3 checkpoint.
++        tiny_ft = FinetuneRecipe(
++            file_tag="testft",
++            n_folds=3,
++            seeds=1,
++            learning_rate=5e-5,
++            extras_learning_rate_multiplier=10.0,
++            weight_decay=0.02,
++            gradient_clip=1.0,
++            epochs=1,
++            warmup_steps=2,
++            ema_decay=0.9,
++            ema_start_epoch=0.0,
++            max_feeds=128,
++            max_candidates=8192,
++            loss_type="ovn",
++            softclone_alpha=0.25,
++            loss_max_feeds=512,
++        )
++        res = finetune(ckpt, val, test, tiny_ft, lambda _s: None)
++        assert res.val_scores.shape == (val.n_candidates,) and np.isfinite(res.val_scores).all()
++        assert res.test_scores.shape == (test.n_candidates,) and np.isfinite(res.test_scores).all()
++
++        # Verify loss scaling inside ovn_listwise_loss(..., max_feeds=512) matches denominator 512.
++        b_small = val.gather(np.array([0, 1]))
++        b_rep = val.gather(np.array([0, 1, 0, 1]))
++        fold_mdl = train_fold_model(ckpt, val, np.arange(16), seed=0, recipe=tiny_ft)
++        with torch.no_grad():
++            s2 = fold_mdl(b_small)
++            s4 = fold_mdl(b_rep)
++        l2 = ovn_listwise_loss(
++            s2, b_small.target, b_small.candidate_mask, 512,
++            softclone_alpha=0.25, candidate_unit=b_small.candidate_unit,
++            candidate_category=b_small.candidate_category, candidate_no_embedding=b_small.candidate_no_embedding,
++        )
++        l4 = ovn_listwise_loss(
++            s4, b_rep.target, b_rep.candidate_mask, 512,
++            softclone_alpha=0.25, candidate_unit=b_rep.candidate_unit,
++            candidate_category=b_rep.candidate_category, candidate_no_embedding=b_rep.candidate_no_embedding,
++        )
++        assert l4.item() == pytest.approx(2.0 * l2.item(), rel=1e-5)
++    finally:
++        paths._table.cache_clear()
++
++
++def test_full_plds8_kd_active_and_cosine_wcpl_decay(tmp_path: Path):
++    # Cosine WCPL decay schedule from 0.40 down to 0.05.
++    assert cosine_position_weight(0, 99_840, 0.40, 0.05) == pytest.approx(0.40, rel=1e-6)
++    assert cosine_position_weight(99_839, 99_840, 0.40, 0.05) == pytest.approx(0.05, rel=1e-6)
++    assert cosine_position_weight(49_920, 99_840, 0.40, 0.05) == pytest.approx(0.225, abs=1e-4)
++
++    cfg = _pairformer_v3_v2_config()
++    model = Ranker(cfg).train()
++    batch = _synthetic_batch(cfg.view, feed_sizes=[60, 55], m_padded=60, seed=55)
++    # Give feed 0 two categories so between-category KD signal is active.
++    batch.candidate_category[0, :30] = 1
++    batch.candidate_category[0, 30:] = 2
++
++    teacher_scores = torch.randn(2 * 60) * 2.0
++    teacher_shifted = teacher_scores.clone()
++    teacher_shifted[30:60] += 3.0  # pure between-category shift on feed 0
++
++    recipe = TrainingRecipe(
++        name="test_student_pfv3",
++        model_recipe="full_dualstream",
++        model=cfg,
++        teacher="mean11",
++        teacher_weight=0.5,
++        position_weight=0.40,
++        position_weight_end=0.05,
++        position_temperature=10.0,
++        epochs=10.0,
++        learning_rate=2e-3,
++        weight_decay=0.02,
++        warmup_steps=500,
++        cooldown_fraction=0.2,
++        exploration_probability=0.02,
++        max_candidates=32768,
++        max_feeds=512,
++        holdout_feeds=0,
++        select_from_step=0,
++        eval_every=2500,
++        loss_type="ovn",
++        softclone_alpha=0.25,
++        aux_norm_by_max_feeds=True,
++        use_within_cat_pl=True,
++        position_decay="cosine",
++    )
++    assert not hasattr(recipe, "kd_within_cat_only")
++    assert not hasattr(recipe, "popmask_mode")
++
++    # Verify full plds8 KD (between_cat_kd == 1.0): shifting teacher across categories changes training_loss.
++    soft_orig = distillation_target(batch.target, teacher_scores[batch.candidate_row], batch.candidate_mask, 1.0)
++    soft_shift = distillation_target(batch.target, teacher_shifted[batch.candidate_row], batch.candidate_mask, 1.0)
++    assert abs(float(soft_orig[0, 30:60].sum()) - float(soft_shift[0, 30:60].sum())) > 0.1
++    l_orig = training_loss(model, batch, recipe, teacher_scores, torch.tensor([0.1, 0.2]), 0.40)
++    l_shift = training_loss(model, batch, recipe, teacher_shifted, torch.tensor([0.1, 0.2]), 0.40)
++    assert abs(l_orig.item() - l_shift.item()) > 1e-5
++
++    # Full backward + optimizer step with Muon + AdamW.
++    opts = build_optimizers(model, learning_rate=2e-3, weight_decay=0.02)
++    for o in opts:
++        o.zero_grad(set_to_none=True)
++    l_orig.backward()
++    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
++    for o in opts:
++        o.step()
++
++    # If recipe_enable is applied, verify student_full_dualstream.toml directly.
++    full_ds = load_recipe("full_dualstream")
++    if full_ds.use_dynamic_tournament_k48:
++        st_recipe = TrainingRecipe.read(RECIPE_DIR / "student_full_dualstream.toml")
++        assert st_recipe.model.d_model == 192
++        assert st_recipe.model.n_dense == 111
++        assert st_recipe.model.use_pair_edge_bias is True
++        assert st_recipe.model.use_policy_bias is True
++        assert st_recipe.model.use_dynamic_tournament_k48 is True
++        assert st_recipe.model.mask_f5_zero_norm is True
++        assert st_recipe.model.aux_norm_by_max_feeds is True
++        assert st_recipe.teacher == "mean11"
++        assert st_recipe.teacher_weight == pytest.approx(0.5)
++        assert st_recipe.loss_type == "ovn"
++        assert st_recipe.softclone_alpha == pytest.approx(0.25)
++        assert st_recipe.aux_norm_by_max_feeds is True
++        assert st_recipe.use_within_cat_pl is True
++        assert st_recipe.position_decay == "cosine"
++        assert st_recipe.position_weight == pytest.approx(0.40)
++        assert st_recipe.position_weight_end == pytest.approx(0.05)
++        assert st_recipe.max_feeds == 512
++        assert not hasattr(st_recipe, "kd_within_cat_only")
++        assert not hasattr(st_recipe, "popmask_mode")

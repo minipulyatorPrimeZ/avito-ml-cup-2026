@@ -1,0 +1,28 @@
+{
+ "x01": {
+  "slots": 16,
+  "key_dim": 64,
+  "hidden": 128,
+  "scale_init": 4.0,
+  "dropout": 0.1,
+  "recency_buckets": 9,
+  "recompute": true
+ },
+ "x02": {
+  "gate": "elementwise: attention output (before out-proj) * 2*sigmoid(W n1(x) + b), W = b = 0",
+  "cos_scale_init": 0.0
+ },
+ "x03": {
+  "near_dup": 10,
+  "knn_temperature": 20.0,
+  "top_k": 5,
+  "hist_mean_events": 10,
+  "hist_max_events": 32,
+  "eu": true,
+  "wide": true
+ },
+ "side_stream": {
+  "offset": 7919,
+  "stride": 1009
+ }
+}

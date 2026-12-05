@@ -1,0 +1,12 @@
+diff --git a/configs/recipes/student_full_dualstream.toml b/configs/recipes/student_full_dualstream.toml
+index 6c45292..a5701a0 100644
+--- a/configs/recipes/student_full_dualstream.toml
++++ b/configs/recipes/student_full_dualstream.toml
+@@ -7,6 +7,7 @@ model = "full_dualstream"                     # configs/recipes/model_full.toml:
+ [targets]
+ loss_type = "ovn"
+ softclone_alpha = 0.25
++popmask_mode = "48"
+ teacher = "mean11"                 # entry of [teachers] in configs/paths.toml
+ teacher_weight = 0.5               # main target = 0.5 * clicks / n_clicks + 0.5 * softmax(teacher scores)
+ position_weight = 0.5              # weight of the production-order loss until the cooldown ...

@@ -1,0 +1,16 @@
+@echo off
+REM 23.11 scale ladder (far, 6 ep, seed 21): far_d384_e6 --d 384 --heads 12 --pair-w 3 --lr 3.3e-4 --warmup 2500; vs far_imlp_e6 (d128), far_d256_e6; judge j_far_trim.py (Kt) + val2 q>0.9 + far val
+if not exist runs\far_d384_e6\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\far_d384_e6 --aux-pos 1.0 --aux-tau 3 --epochs 6 --eval-every 6000 --seed 21 --ema 0.999 --istat --covis --day-max 8 --ist-eval-window 2 --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --fp32-sim --item-mlp --d 384 --heads 12 --pair-w 3 --lr 3.3e-4 --warmup 2500 >> runs_far_d384_e6.log 2>&1
+)
+if not exist runs\far_d384_e6\submission.parquet (
+  echo retry with max-tokens 8000 >> runs_far_d384_e6.log
+  %PY% nn_rank.py train --data "%DATA%" --out runs\far_d384_e6 --aux-pos 1.0 --aux-tau 3 --epochs 6 --eval-every 6000 --seed 21 --ema 0.999 --istat --covis --day-max 8 --ist-eval-window 2 --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --fp32-sim --item-mlp --d 384 --heads 12 --pair-w 3 --lr 3.3e-4 --warmup 2500 --max-tokens 8000 >> runs_far_d384_e6.log 2>&1
+)
+if not exist runs\far_d384_e6\submission.parquet (
+  echo retry with max-tokens 6000 >> runs_far_d384_e6.log
+  %PY% nn_rank.py train --data "%DATA%" --out runs\far_d384_e6 --aux-pos 1.0 --aux-tau 3 --epochs 6 --eval-every 6000 --seed 21 --ema 0.999 --istat --covis --day-max 8 --ist-eval-window 2 --hist-norm --arch pair --pair-cv --pair-topk 8 --pair-last 4 --fp32-sim --item-mlp --d 384 --heads 12 --pair-w 3 --lr 3.3e-4 --warmup 2500 --max-tokens 6000 >> runs_far_d384_e6.log 2>&1
+)
+if exist runs\far_d384_e6\submission.parquet if not exist runs\far_d384_e6\val2_pred.parquet %PY% eval_val2.py runs\far_d384_e6 >> runs_far_d384_e6.log 2>&1
+if exist runs\far_d384_e6\submission.parquet if not exist runs\far_d384_e6\val2_pred_v3.parquet %PY% eval_val2.py runs\far_d384_e6 --v2 D:\avitoTech\val3 --tag v3 >> runs_far_d384_e6.log 2>&1
+if exist runs\far_d384_e6\val2_pred_v3.parquet echo done > tasks\098aa_far_d384_e6.done

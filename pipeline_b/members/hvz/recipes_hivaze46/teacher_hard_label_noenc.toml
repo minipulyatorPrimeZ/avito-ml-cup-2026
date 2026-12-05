@@ -1,0 +1,27 @@
+# fedos: teacher_hard_label.toml on model_full_noenc.toml
+
+model = "/workspace/hivaze46/recipes/model_full_noenc.toml"
+width = 128
+
+[targets]
+teacher_weight = 0.0
+position_weight = 0.5
+position_weight_end = 0.1
+position_temperature = 10.0
+
+[schedule]
+epochs = 10
+learning_rate = 0.002
+weight_decay = 0.02
+warmup_steps = 500
+cooldown_fraction = 0.2
+exploration_probability = 0.02
+
+[batches]
+max_candidates = 32768
+max_feeds = 512
+
+[holdout]
+feeds = 30000
+select_from_step = 12000
+eval_every = 2500
