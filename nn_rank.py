@@ -323,6 +323,24 @@ LEAD_DROP = 0.0   # обучение (--lead-drop p): с вероятность�
 CF_DROP = 0.0     # обучение (--cf-drop p, DropoutNet): у доли p кандидатов covis/istat товара/парный covis заменяются значениями «холодного» товара
 
 
+XIN = None        # 05.12 (--xin DIR, J7): доп. входы кандидата — DIR/<split>/<часть>.npy (float16, строки части по порядку; уже
+XIN_DIR = None    # преобразованы и нормированы по train, xin_prep.py) + DIR/meta.json со списком столбцов; в сеть — значение и z-score в ленте
+
+
+def load_xin(path):
+    global XIN, XIN_DIR
+    path = Path(path)
+    if not path.exists():   # чекпойнт с другой машины — та же папка под FEATS_ROOT
+        alt = FEATS_ROOT / str(path).replace("\\", "/").rstrip("/").split("/")[-1]
+        if alt.exists():
+            path = alt
+    meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+    XIN, XIN_DIR = meta, path
+    cols = meta["cols"]
+    log(f"xin: {len(cols)} доп. входов кандидата из {path}: {', '.join(cols[:12])}{' …' if len(cols) > 12 else ''}")
+    return len(cols)
+
+
 def load_lead():
     global LEAD
     if not LEAD:
@@ -547,6 +565,12 @@ class Block:
             d5l[li] = zl["d5l"]
             self.ld = (dt1, np.nan_to_num(d51), ln_, np.nan_to_num(d5l))
             self.ld_avail = lead_avail(t.column("timestamp").to_numpy(), split)
+        self.xin = None
+        if XIN is not None:
+            assert not isinstance(path, pa.Table), "xin: нужен путь к файлу"
+            xa = np.load(XIN_DIR / split / (Path(path).name + ".npy"), mmap_mode="r")
+            assert xa.shape[0] == len(self.item) and xa.shape[1] == len(XIN["cols"]), (path, xa.shape, len(self.item))
+            self.xin = xa
         self.fut = None
         if FUT is not None and split == "train" and not isinstance(path, pa.Table):
             zf = np.load(FUT_DIR / "train" / (Path(path).name + ".npz"))
@@ -699,6 +723,9 @@ class Block:
                 feat[:, :5] = 0.0
             b["c_lead"] = np.zeros((B, M, NLEAD), np.float32)
             b["c_lead"][r, c] = feat
+        if self.xin is not None:
+            b["c_xin"] = np.zeros((B, M, self.xin.shape[1]), np.float32)
+            b["c_xin"][r, c] = self.xin[src]
         if ISTAT2 is not None:
             b["c_ist2"] = np.zeros((B, M, NIST2 - 1), np.float32)
             vr = self.ist_v[feeds][r]
@@ -1221,7 +1248,7 @@ class HzRetrieval(nn.Module):
 # =============================================================================== model
 class Ranker(nn.Module):
     def __init__(self, d=128, layers=2, hist_layers=1, heads=4, dropout=0.1, xf=False, aux=False, nxt=False,
-                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None):
+                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0):
         super().__init__()
         self.xcols = bool(xcols)   # --xcols (25.11): доп. столбцы в ленте (hz_xcols) + линейный обход в скор
         self._num = None
@@ -1241,6 +1268,7 @@ class Ranker(nn.Module):
             self.ret_v = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
             self.ret_scale = nn.Parameter(torch.tensor(math.log(10.0)))
         self.lead = lead
+        self.xin_k = int(xin_k)      # --xin (05.12, J7): число доп. входов кандидата
         self.cfv = cfv                # --cfv (22.11, H11): CF-сходства кандидата с историей (28_cfvec.py)
         self._cf_pair = None
         self.covis_seq = covis_seq
@@ -1283,6 +1311,7 @@ class Ranker(nn.Module):
         nx += (NCV + 2) if covis else 0
         nx += (NPAST + 2) if past else 0
         nx += (NLEAD + 2) if lead else 0
+        nx += 2 * xin_k
         nx += (NSEQ + 1) if covis_seq else 0
         nx += 1 if aux_hist else 0
         nx += 2 if self.ret_feat else 0
@@ -1598,6 +1627,14 @@ class Ranker(nn.Module):
             sd = (((raw - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
             zl = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * w
             num = torch.cat([num, lf, zl], -1)
+        if self.xin_k:
+            # доп. входы кандидата (--xin): значение (уже нормировано по train) и z-score внутри ленты
+            xv = b["c_xin"].float() if "c_xin" in b else torch.zeros(B, M, self.xin_k, device=cn.device)
+            w = c_mask[..., None].float()
+            mu = (xv * w).sum(1, keepdim=True) / n_c[..., None]
+            sd = (((xv - mu) ** 2) * w).sum(1, keepdim=True).div(n_c[..., None]).sqrt()
+            zx = ((xv - mu) / (sd + 1e-3)).clamp(-5, 5) * w
+            num = torch.cat([num, xv * w, zx], -1)
         if self.covis_seq:
             # последовательный covis (19b_covis_seq.py): log1p сумм near / far / near по 10 последним + z-score near в ленте
             sq = b["c_seq"].float() if "c_seq" in b else torch.zeros(B, M, NSEQ, device=cn.device)
@@ -1958,7 +1995,8 @@ def build_model(cfg):
                   cfg.get("cpop", False), cfg.get("covis", False), cfg.get("act", "relu"), cfg.get("hist_norm", False), cfg.get("arch", "trans"), cfg.get("pair_hist", False), cfg.get("pair_topk", 0), cfg.get("pair_last", 0), cfg.get("pair_cv", False), cfg.get("pair_stages", 1), cfg.get("pair_heads", 1), cfg.get("pair_sel", "cos"), cfg.get("pair_jit", False), cfg.get("pair_w", 1), cfg.get("aux_fut", 0) > 0, cfg.get("past", False), cfg.get("aux_hist", 0) > 0, (cfg.get("item_mlp", False), cfg.get("item_mlp_h", 2), cfg.get("item_film", False)), lead=cfg.get("lead", False), covis_seq=cfg.get("covis_seq", False),
                   ret=(cfg.get("aux_ret", 0) > 0, cfg.get("ret_feat", False)),
                   fut_in=(cfg.get("fut_in", False), cfg.get("fut_in_drop", 0.0)), cfv=cfg.get("cfv", False),
-                  xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False)))
+                  xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False)),
+                  xin_k=cfg.get("xin_k", 0))
 
 
 def need_pop(cfg, data, splits):
@@ -1978,6 +2016,8 @@ def need_pop(cfg, data, splits):
         load_cpop()
     if cfg.get("covis", False):
         load_covis()
+    if cfg.get("xin_k", 0):
+        load_xin(cfg["xin_dir"])
     if cfg.get("cfv", False):
         load_cfv()
     if cfg.get("past", False):
@@ -2021,6 +2061,10 @@ def cmd_train(args, data, dev):
         load_fut_in(args.day_max)
     cfg["ist_lag"] = bool(args.ist_lag)
     set_ist_lag(args.ist_lag)
+    cfg["xin_k"], cfg["xin_dir"] = 0, None
+    if args.xin is not None:
+        cfg["xin_dir"] = str(args.xin)
+        cfg["xin_k"] = len(json.loads((Path(args.xin) / "meta.json").read_text(encoding="utf-8"))["cols"])
     need_pop(cfg, data, ["train", "val", "test"])
     if cfg["idemb"]:
         cfg["idemb_n"] = len(IDV) + 1
@@ -2759,6 +2803,8 @@ def main():
     ap.add_argument("--fut-in-drop", type=float, default=0.0, help="--fut-in: вероятность не дать ленте привилегированный вход")
     ap.add_argument("--lead-drop", type=float, default=0.0,
                     help="--lead, обучение: с этой вероятностью окно будущего ленты = 0 (сеть учится работать без будущего)")
+    ap.add_argument("--xin", type=Path, default=None,
+                    help="05.12 (J7): доп. входы кандидата из папки xin_prep.py (<split>/<часть>.npy + meta.json); в сеть — значение и z-score в ленте")
     ap.add_argument("--lead-fixwin", action="store_true",
                     help="--lead, обучение: окно будущего ленты по хешу feed_id (одно во всех эпохах; как у учителя 27_teacher.py --lead-fixwin)")
     args = ap.parse_args()
