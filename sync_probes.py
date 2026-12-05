@@ -16,6 +16,7 @@ for sub in SUBDIRS:
     s_dir, d_dir = os.path.join(SRC, sub), os.path.join(DST, sub)
     os.makedirs(d_dir, exist_ok=True)
     src_names = {f for f in os.listdir(s_dir) if f.endswith(".py") and os.path.isfile(os.path.join(s_dir, f))}
+    dst_names = set(os.listdir(d_dir))
     for f in sorted(src_names):
         if not sub and f not in dst_names:
             # One-off writers and platform analyses are outside the versioned probe snapshot.
