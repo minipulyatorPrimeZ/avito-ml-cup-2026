@@ -8,9 +8,9 @@ nd, cs_val, dmap, edges, hv, ht = g["nd"], g["cs_val"], g["dmap"], g["edges"], g
 EQN4, EQ6 = g["EQN4"], g["EQ6"]
 T = "nn_cv_e12s3_f32+nn_cv_e12s4_f32"
 P = "nn_pair12_s36_f32+nn_pair12_s37_f32+nn_pair24_s38_f32+nn_pair12_s39_f32"
-pairs = [("e12s4 − s36 (паблик +0.0006)", "nn_cv_e12s4", "nn_pair12_s36"),
-         ("s37 − s36 (паблик −0.0006)", "nn_pair12_s37", "nn_pair12_s36"),
-         ("eq6_f32 − eq_n4 (паблик +0.0003)", EQ6, EQN4),
+pairs = [("e12s4 − s36", "nn_cv_e12s4", "nn_pair12_s36"),
+         ("s37 − s36", "nn_pair12_s37", "nn_pair12_s36"),
+         ("eq6_f32 − eq_n4", EQ6, EQN4),
          ("eq_n4 + 2·стек5 − eq_n4", EQN4 + "+tr_stack5+tr_stack5", EQN4),
          ("eq6: трансформеры ×2 − ×1", EQ6, f"{T}+{P}"),
          ("eq6: трансформеры ×3 − ×2", f"{T}+{T}+{T}+{P}", EQ6),

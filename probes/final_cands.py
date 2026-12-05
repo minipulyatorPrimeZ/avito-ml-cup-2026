@@ -60,6 +60,6 @@ for nm, lst in (("T1 (e12s3→s46, s39→s45)", T1), ("T2 (башни ×2: s46, 
     rep(nm, ser(lst), base, "eq6")
 print("со стеком (2·tr_stack5), к eq6 + 2·стек5:")
 rep("eq6 + 2·стек5", bases, bases, "eq6s")
-rep("eq_n4s (паблик 0.38695)", ser(N4S), bases, "eq6s")
+rep("eq_n4s", ser(N4S), bases, "eq6s")
 for nm, lst, k in (("T1 + 2·стек5", T1, 1), ("T2 + 2·стек5", T2, 1), ("TA + стек (доля 0.21)", TA, 4)):
     rep(nm, ser(lst + S5 * k), bases, "eq6s")

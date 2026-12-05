@@ -103,4 +103,4 @@ tb = pa.table({"feed_id": sub.feed_id.values.astype(np.int32), "item_id": sub.it
 pq.write_table(tb, os.path.join(out, "submission.parquet.tmp"))
 os.replace(os.path.join(out, "submission.parquet.tmp"), os.path.join(out, "submission.parquet"))
 pq.write_table(tb, os.path.join(out, "submission_eq_n4s_f5lead.parquet"))
-print(f"сабмит: {out}, строк {len(sub):,}", flush=True)
+print(f"локальный экспорт: {out}, строк {len(sub):,}", flush=True)

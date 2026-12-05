@@ -17,7 +17,7 @@ TRANS = (
     "  %PY% nn_rank.py train --data \"%DATA%\" --out runs\\{n} --aux-pos 1.0 --aux-tau 3 --epochs 12 --eval-every 15000 --seed {s} --ema 0.999 --istat --covis --hist-norm --exclude-dir %FEATS%\\train >> runs_{n}.log 2>&1\r\n"
     ")\r\n"
     "if exist runs\\{n}\\submission.parquet echo done > tasks\\{t}.done\r\n")
-C = "13.11 near member for the final ensemble with the new ranker-head recipe (--aux-pos 1.0 --aux-tau 3: pair12_s36 0.39168, +0.0020 to the old recipe; public +0.0026 on far pairs)"
+C = "13.11 near member for the final ensemble with the new ranker-head recipe (--aux-pos 1.0 --aux-tau 3: pair12_s36 0.39168, +0.0020 to the old recipe)"
 tasks = [
     ("070_nn_pair12_s37", PAIR, dict(n="nn_pair12_s37", s=37, k=8, l=4, c=C + "; pair 8+4, 8 ep, seed 37")),
     ("071_nn_cv_e12s4", TRANS, dict(n="nn_cv_e12s4", s=22, c=C + "; transformer 12 ep, seed 22")),

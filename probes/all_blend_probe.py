@@ -10,7 +10,7 @@ EQN4, EQ6 = g["EQN4"], g["EQ6"]
 S2 = "+tr_stack5+tr_stack5"
 ALL = "+nn_cv_all_s43+nn_cv_all_s43+nn_pair12_all_s44"
 print("\nабсолютные значения (val, под test):")
-for nm, spec in (("eq_n4s (паблик 0.38695)", EQN4 + S2), ("eq6_f32 (паблик 0.38680)", EQ6), ("eq6_f32 + 2·стек5", EQ6 + S2),
+for nm, spec in (("eq_n4s", EQN4 + S2), ("eq6_f32", EQ6), ("eq6_f32 + 2·стек5", EQ6 + S2),
                  ("eq6_f32 + all", EQ6 + ALL), ("eq6_f32 + all + 2·стек5", EQ6 + ALL + S2), ("eq6_f32 + all + 3·стек5", EQ6 + ALL + S2 + "+tr_stack5"),
                  ("cv_all_s43", "nn_cv_all_s43"), ("pair12_all_s44", "nn_pair12_all_s44")):
     f, v = nd(spec)
