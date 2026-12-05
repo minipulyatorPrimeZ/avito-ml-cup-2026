@@ -323,6 +323,7 @@ LEAD_DROP = 0.0   # обучение (--lead-drop p): с вероятность�
 CF_DROP = 0.0     # обучение (--cf-drop p, DropoutNet): у доли p кандидатов covis/istat товара/парный covis заменяются значениями «холодного» товара
 
 
+HIST_NOEMB = False  # 05.12 (--hist-noemb, отчёт Fable): события истории без эмбеддинга (14% событий, 21% действий кроме клика) не выбрасывать
 XIN = None        # 05.12 (--xin DIR, J7): доп. входы кандидата — DIR/<split>/<часть>.npy (float16, строки части по порядку; уже
 XIN_DIR = None    # преобразованы и нормированы по train, xin_prep.py) + DIR/meta.json со списком столбцов; в сеть — значение и z-score в ленте
 
@@ -765,6 +766,8 @@ class Block:
         b["h_mask"][r, c] = True
         b["h_emb"] = np.zeros((B, H, 128), np.int8)
         b["h_emb"][r, c] = self.gather_emb(self.hemb[src])
+        if HIST_NOEMB:
+            b["h_all"] = b["h_mask"].copy()   # все события (и без эмбеддинга): токены истории hz и счётчики категории / типа в xcols
         b["h_mask"][r, c] &= self.hemb[src] >= 0
         if CFV is not None:
             vec, has, _ = cfv_lookup(self.ist_v[feeds][r], self.hitem[src])
@@ -1118,7 +1121,7 @@ def make_pseudo(tb, n_own=24, n_oth=24):
 NXC = 41   # --xcols: число доп. столбцов (hz_xcols)
 
 
-def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h):
+def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h, h_all=None):
     """--xcols (25.11): z-score f1..f5 и 6 явных сходств в ленте (11), перцентиль f в ленте (5), max cos кандидата по каждому из 10 типов
     событий (10), log-счёт и доля событий категории кандидата в истории (2), log-счёт по типам (10), давность последнего события той же
     категории и флаг (2), доля категории в ленте (1). Всё без градиента (входы — сырые эмбеддинги и признаки)."""
@@ -1137,14 +1140,15 @@ def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h):
         eq = (f[:, :, None, :] == f[:, None, :, :]).float()
         pct = (((gt + 0.5 * eq) * vm).sum(2) - 0.5) / (nc3 - 1).clamp(min=1.0) * w
         hm = h_mask[:, None, :]
+        ha = hm if h_all is None else h_all[:, None, :]   # --hist-noemb: счётчики категории / типа по всем событиям, косинусы — по событиям с эмбеддингом
         et = b["h_et"]
-        same = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]) & hm
+        same = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]) & ha
         mx, bt = [], []
         for t in range(1, 11):
             mt = (et == t)[:, None, :] & hm
             v = S.masked_fill(~mt, -2.0).max(-1).values
             mx.append(torch.where(mt.any(-1), v, torch.full_like(v, -1.0)))
-            bt.append((same & mt).sum(-1).float().log1p())
+            bt.append((same & (et == t)[:, None, :]).sum(-1).float().log1p())
         cnt = same.sum(-1).float()
         share = cnt / n_h.clamp(min=1.0)
         has = same.any(-1)
@@ -1248,7 +1252,7 @@ class HzRetrieval(nn.Module):
 # =============================================================================== model
 class Ranker(nn.Module):
     def __init__(self, d=128, layers=2, hist_layers=1, heads=4, dropout=0.1, xf=False, aux=False, nxt=False,
-                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0):
+                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0, hist_noemb=False):
         super().__init__()
         self.xcols = bool(xcols)   # --xcols (25.11): доп. столбцы в ленте (hz_xcols) + линейный обход в скор
         self._num = None
@@ -1269,6 +1273,10 @@ class Ranker(nn.Module):
             self.ret_scale = nn.Parameter(torch.tensor(math.log(10.0)))
         self.lead = lead
         self.xin_k = int(xin_k)      # --xin (05.12, J7): число доп. входов кандидата
+        self.hist_noemb = bool(hist_noemb)   # --hist-noemb (05.12): события без эмбеддинга — токены истории с обучаемой меткой
+        if self.hist_noemb:
+            assert arch == "hz", "--hist-noemb сделан только для --arch hz"
+            self.noemb = nn.Parameter(torch.zeros(d))
         self.cfv = cfv                # --cfv (22.11, H11): CF-сходства кандидата с историей (28_cfvec.py)
         self._cf_pair = None
         self.covis_seq = covis_seq
@@ -1527,6 +1535,7 @@ class Ranker(nn.Module):
 
     def forward(self, b, both=False):
         c_mask, h_mask = b["c_mask"], b["h_mask"]
+        h_all = b["h_all"] if (self.hist_noemb and "h_all" in b) else h_mask   # --hist-noemb: и события без эмбеддинга
         cn = F.normalize(b["c_emb"].float(), dim=-1)
         hn = F.normalize(b["h_emb"].float(), dim=-1)
         un = F.normalize(b["user"].float(), dim=-1)
@@ -1700,11 +1709,14 @@ class Ranker(nn.Module):
             with torch.autocast(device_type=cn.device.type, enabled=False):
                 S_hz = torch.einsum("bmd,bhd->bmh", cn.float(), hn.float())
         if self.xcols:
-            num = torch.cat([num.float(), hz_xcols(b, S_hz, sim, c_mask, h_mask, n_c, h_mask.sum(1, keepdim=True).float())], -1)
+            num = torch.cat([num.float(), hz_xcols(b, S_hz, sim, c_mask, h_mask, n_c, h_all.sum(1, keepdim=True).float(),
+                                                   h_all if self.hist_noemb else None)], -1)
             self._num = num
         icont = self.item_fn(cn, b["c_cat"]) + self.cat(b["c_cat"])
         rec = torch.arange(H, device=hn.device).clamp(max=256)[None, :]
         hist = self.item_fn(hn, b["h_cat"]) + self.cat(b["h_cat"]) + self.et(b["h_et"]) + self.src(b["h_src"]) + self.rec(rec)
+        if self.hist_noemb:
+            hist = hist + self.noemb * (h_all & ~h_mask)[..., None].to(hist.dtype)
         if self.hf:
             hist = hist + self.hf_proj(b["h_f"].float())
         if self.idemb_n:
@@ -1745,7 +1757,7 @@ class Ranker(nn.Module):
             self.nxt_loss = None
             utok = (self.user(un) + self.user_type)[:, None, :]
             mem = torch.cat([utok, self.hz_hn(hist)], 1)
-            mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_mask], 1)
+            mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_all], 1)
             for L in self.hz_enc:
                 mem = L(mem, None, mmask)
             mem = self.hz_mn(mem)
@@ -1996,12 +2008,15 @@ def build_model(cfg):
                   ret=(cfg.get("aux_ret", 0) > 0, cfg.get("ret_feat", False)),
                   fut_in=(cfg.get("fut_in", False), cfg.get("fut_in_drop", 0.0)), cfv=cfg.get("cfv", False),
                   xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False)),
-                  xin_k=cfg.get("xin_k", 0))
+                  xin_k=cfg.get("xin_k", 0), hist_noemb=cfg.get("hist_noemb", False))
 
 
 def need_pop(cfg, data, splits):
-    global FP32_SIM, LEAD_DIR
+    global FP32_SIM, LEAD_DIR, HIST_NOEMB
     FP32_SIM = bool(cfg.get("fp32_sim", False))
+    HIST_NOEMB = bool(cfg.get("hist_noemb", False))
+    if HIST_NOEMB:
+        log("hist-noemb: события истории без эмбеддинга остаются токенами (метка noemb), счётчики категории / типа — по всем событиям")
     if FP32_SIM:
         log("fp32-sim: матрицы cos в fp32")
     if cfg.get("istat", False):
@@ -2047,7 +2062,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2803,6 +2818,8 @@ def main():
     ap.add_argument("--fut-in-drop", type=float, default=0.0, help="--fut-in: вероятность не дать ленте привилегированный вход")
     ap.add_argument("--lead-drop", type=float, default=0.0,
                     help="--lead, обучение: с этой вероятностью окно будущего ленты = 0 (сеть учится работать без будущего)")
+    ap.add_argument("--hist-noemb", action="store_true",
+                    help="05.12 (Fable): события истории без эмбеддинга не выбрасывать — токены hz с меткой noemb, счётчики категории / типа по всем событиям")
     ap.add_argument("--xin", type=Path, default=None,
                     help="05.12 (J7): доп. входы кандидата из папки xin_prep.py (<split>/<часть>.npy + meta.json); в сеть — значение и z-score в ленте")
     ap.add_argument("--lead-fixwin", action="store_true",
