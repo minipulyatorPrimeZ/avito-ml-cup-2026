@@ -1,5 +1,8 @@
-# 08.12 night: near hz KD students + H37 with 3 history anchors per feed; judge K / R vs s126, s132, s127 (one anchor, random negatives)
-# s138: 3 anchors, negatives as before (84% other category); s139: 3 anchors + --hist-neg hard (same-category negatives). s139 - s138 = effect of negatives, s138 - H37 = effect of 3 anchors
-# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + flags below; one job per GPU (two also fit: ~8-10 GB each); stop rule in RENT_H37.md
-nn_hz_lead_kd_h37k3_e10_s138      0 --d 192 --epochs 10 --seed 138 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3
-nn_hz_lead_kd_h37k3hn_e10_s139    1 --d 192 --epochs 10 --seed 139 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3 --hist-neg hard
+# 08.12 night, one machine 4 x 4090, one job per GPU: near hz KD students + stronger H37; judge K / R vs s126, s132, s127 (one anchor, random negatives)
+# s138: 3 anchors; s139: 3 anchors + same-category negatives; s140: 1 anchor + same-category negatives (~5 h, then the GPU is free);
+# s141: second seed of s139 - a placeholder: if the within-category model of team B is ready before launch, it takes GPU 3 instead
+# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + flags below; stop rule in RENT_H37.md
+nn_hz_lead_kd_h37k3_e10_s138       0 --d 192 --epochs 10 --seed 138 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3
+nn_hz_lead_kd_h37k3hn_e10_s139     1 --d 192 --epochs 10 --seed 139 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3 --hist-neg hard
+nn_hz_lead_kd_h37hn_e10_s140       2 --d 192 --epochs 10 --seed 140 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-neg hard
+nn_hz_lead_kd_h37k3hn_e10_s141     3 --d 192 --epochs 10 --seed 141 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3 --hist-neg hard
