@@ -1011,13 +1011,14 @@ class MuonAdamW(torch.optim.Optimizer):
 
 
 def muon_groups(model, wd):
-    """Разбиение параметров для MuonAdamW: 2D-матрицы линейных слоёв (min размер > 1, не эмбеддинги) — Muon; in_proj_weight — с разрезом на Q, K, V."""
+    """Разбиение параметров для MuonAdamW: 2D-матрицы линейных слоёв (min размер > 1, не эмбеддинги и не GRU) — Muon; in_proj_weight — с разрезом на Q, K, V."""
     emb = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+    gru = {id(p) for m in model.modules() if isinstance(m, nn.GRU) for p in m.parameters()}
     mu, mu3, ad_w, ad_n = [], [], [], []
     for n, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        if p.ndim == 2 and id(p) not in emb and min(p.shape) > 1:
+        if p.ndim == 2 and id(p) not in emb and id(p) not in gru and min(p.shape) > 1:
             (mu3 if n.endswith("in_proj_weight") else mu).append(p)
         elif p.ndim >= 2:
             ad_w.append(p)
@@ -1212,6 +1213,59 @@ def hz_cat_xcols(b, cn, sim, c_mask, n_c):
         return out, same_cat, S_cc
 
 
+NCATLOC = 11   # --cat-local (08.12 Wave 2, поверх --cat-ctx): 7 локальных подкластер-разниц двойников + 4 same-cat hist/pcv
+
+
+def hz_cat_local(b, cn, S_hz, sim, c_mask, h_mask, same_cat=None, S_cc=None):
+    """--cat-local (08.12 Wave 2): (1) 7 локальных разниц к ближайшим двойникам в категории по softmax(S_cc/0.1)
+    для f1, f2, f4, f5, s_user, s_max, s_mean (снимает парадокс Симпсона по f2); (2) 4 остаточных признака
+    same-cat истории и pair_cv (cos_samecat_max, cos_samecat_mean, cat_z(cos_samecat_max), log1p(pcv_nnz));
+    плюс возвращает cat_z_f [B,M,5] для покатегорийного наклона cat_fcat_w. На псевдо-лентах — нули."""
+    B, M = c_mask.shape
+    if "is_pseudo" in b:
+        return (torch.zeros(B, M, NCATLOC, dtype=torch.float32, device=cn.device),
+                torch.zeros(B, M, 5, dtype=torch.float32, device=cn.device), None, None)
+    with torch.no_grad(), torch.autocast(device_type=cn.device.type, enabled=False):
+        cnf = cn.float()
+        if S_cc is None:
+            S_cc = torch.einsum("bmd,bnd->bmn", cnf, cnf)
+        if same_cat is None:
+            same_cat = (b["c_cat"][:, :, None] == b["c_cat"][:, None, :]) & c_mask[:, None, :] & c_mask[:, :, None]
+        eye = torch.eye(M, dtype=torch.bool, device=cn.device)[None]
+        same_oth = same_cat & ~eye
+        n_cat = same_cat.sum(-1).float()
+        n_oth = same_oth.sum(-1).float()
+        has_oth = (n_oth > 0).float()
+        w = c_mask.float()
+        scf = same_cat.float()
+        nc = n_cat[..., None].clamp(min=1.0)
+        f = b["c_f"].float()
+        simf = sim.float()
+        f_mu = torch.einsum("bmn,bnk->bmk", scf, f) / nc
+        f_sd = (torch.einsum("bmn,bnk->bmk", scf, f * f) / nc - f_mu * f_mu).clamp(min=0.0).sqrt()
+        cat_z_f = ((f - f_mu) / (f_sd + 1e-3)).clamp(-5.0, 5.0) * has_oth[..., None]
+        # 7 local sub-cluster twin differences
+        loc_raw = torch.stack([f[..., 0], f[..., 1], f[..., 3], f[..., 4], simf[..., 0], simf[..., 1], simf[..., 4]], -1)
+        loc_mu = torch.einsum("bmn,bnk->bmk", scf, loc_raw) / nc
+        loc_sd = (torch.einsum("bmn,bnk->bmk", scf, loc_raw * loc_raw) / nc - loc_mu * loc_mu).clamp(min=0.0).sqrt()
+        lw = torch.softmax((S_cc.float() / 0.10).masked_fill(~same_oth, -1e4), dim=-1) * same_oth.float()
+        loc_nb = torch.einsum("bmn,bnk->bmk", lw, loc_raw)
+        g_loc = ((loc_raw - loc_nb) / (loc_sd + 1e-3)).clamp(-5.0, 5.0) * has_oth[..., None]
+        # 4 same-cat history cos + pair_cv nonzero count
+        sc_h = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]) & h_mask[:, None, :]
+        sc_any = sc_h.any(-1)
+        sc_cnt = sc_h.sum(-1).float().clamp(min=1.0)
+        sc_max = torch.where(sc_any, S_hz.float().masked_fill(~sc_h, -2.0).max(-1).values, torch.full((B, M), -1.0, device=cn.device))
+        sc_mean = (S_hz.float() * sc_h.float()).sum(-1) / sc_cnt * sc_any.float()
+        scm_mu = (scf @ sc_max[..., None])[..., 0] / nc[..., 0]
+        scm_sd = ((scf @ (sc_max * sc_max)[..., None])[..., 0] / nc[..., 0] - scm_mu * scm_mu).clamp(min=0.0).sqrt()
+        sc_max_z = ((sc_max - scm_mu) / (scm_sd + 1e-3)).clamp(-5.0, 5.0) * has_oth
+        pcv_nnz = (b["pair_cv"] > 0).sum(-1).float().log1p() if "pair_cv" in b else torch.zeros(B, M, device=cn.device)
+        g_hist = torch.stack([sc_max, sc_mean, sc_max_z, pcv_nnz], -1)
+        out = torch.cat([g_loc, g_hist], -1) * w[..., None]
+        return out, cat_z_f * w[..., None], same_cat, S_cc
+
+
 def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h, h_all=None):
     """--xcols (25.11): z-score f1..f5 и 6 явных сходств в ленте (11), перцентиль f в ленте (5), max cos кандидата по каждому из 10 типов
     событий (10), log-счёт и доля событий категории кандидата в истории (2), log-счёт по типам (10), давность последнего события той же
@@ -1301,13 +1355,48 @@ class HzAttn(nn.Module):
         return self.o(out)
 
 
-class HzLayer(nn.Module):
-    """Слой pre-norm: внимание (к себе или к памяти) + FFN ширины ffn·d, GELU."""
+class HistoryBiGRU(nn.Module):
+    """--hist-bigru (08.12, Слагаемое 4): двунаправленный GRU по [user, history] вместо self-attention.
+    Перенос механизма половины B (b1-ctrl-bigru) с безопасной компактизацией валидных токенов влево:
+    дырки в h_mask (например hemb < 0 или make_pseudo) и правый паддинг не искажают рекуррентные состояния."""
 
-    def __init__(self, d, heads, dropout, ffn=2, gate=True):
+    def __init__(self, d):
+        super().__init__()
+        assert d % 2 == 0, "--hist-bigru требует чётного d"
+        self.newest_first = nn.GRU(d, d // 2, batch_first=True)
+        self.oldest_first = nn.GRU(d, d // 2, batch_first=True)
+        self.output = nn.Linear(d, d)
+
+    def forward(self, _xq, xkv, valid, _bias=None):
+        B, L, D = xkv.shape
+        dev = xkv.device
+        order = (~valid).to(torch.int8).argsort(dim=1, stable=True)
+        n_valid = valid.sum(dim=1, keepdim=True)
+        slots = torch.arange(L, device=dev)[None, :]
+        cmask = slots < n_valid
+        ord_d = order[..., None].expand(B, L, D)
+        compact = xkv.gather(1, ord_d).masked_fill(~cmask[..., None], 0.0)
+        rev_slots = torch.where(cmask, (n_valid - 1 - slots).clamp(min=0), slots)
+        rev_d = rev_slots[..., None].expand(B, L, D)
+        with torch.autocast(device_type=dev.type, enabled=False):
+            x32 = compact.float()
+            newest, _ = self.newest_first(x32)
+            oldest, _ = self.oldest_first(x32.gather(1, rev_d))
+        oldest = oldest.gather(1, rev_slots[..., None].expand(B, L, oldest.size(-1)))
+        upd = self.output(torch.cat([newest, oldest], dim=-1))
+        upd = upd.masked_fill(~cmask[..., None], 0.0).to(xkv.dtype)
+        out = torch.zeros_like(xkv)
+        out.scatter_(1, ord_d, upd)
+        return out
+
+
+class HzLayer(nn.Module):
+    """Слой pre-norm: внимание (к себе или к памяти) или HistoryBiGRU + FFN ширины ffn·d, GELU."""
+
+    def __init__(self, d, heads, dropout, ffn=2, gate=True, bigru=False):
         super().__init__()
         self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
-        self.att = HzAttn(d, heads, dropout, gate)
+        self.att = HistoryBiGRU(d) if bigru else HzAttn(d, heads, dropout, gate)
         self.ff = nn.Sequential(nn.Linear(d, ffn * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(ffn * d, d))
         self.dr = nn.Dropout(dropout)
 
@@ -1364,11 +1453,13 @@ class HzRetrieval(nn.Module):
 # =============================================================================== model
 class Ranker(nn.Module):
     def __init__(self, d=128, layers=2, hist_layers=1, heads=4, dropout=0.1, xf=False, aux=False, nxt=False,
-                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0, hist_noemb=False, cat_ctx=False, pseudo_head=False):
+                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0, hist_noemb=False, cat_ctx=False, pseudo_head=False, cat_local=False, hist_bigru=False):
         super().__init__()
         self.xcols = bool(xcols)   # --xcols (25.11): доп. столбцы в ленте (hz_xcols) + линейный обход в скор
         self.cat_ctx = bool(cat_ctx)
         self.pseudo_head = bool(pseudo_head)
+        self.cat_local = bool(cat_local)
+        self.hist_bigru = bool(hist_bigru)
         self._num = None
         # --fut-in (21.11, H16 LUPI): привилегированный вход — max cos кандидата с событиями пользователя после ленты (23_fut.py);
         # только при обучении (self.training и есть b["futx"]), с вероятностью fut_in_drop ленте его не дают; на оценке — нули
@@ -1441,12 +1532,18 @@ class Ranker(nn.Module):
         nx += 4 if self.fut_in else 0
         nx += NXC if self.xcols else 0
         nx += NCATCTX if self.cat_ctx else 0
+        nx += NCATLOC if self.cat_local else 0
         self.hz_cat = bool((hz or {}).get("cat", False)) and arch == "hz" and self.xcols
         nx += NXCAT if self.hz_cat else 0
         self.cnum =nn.Sequential(nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, d), nn.GELU(), nn.Linear(d, d))
         self.user_type = nn.Parameter(torch.zeros(d))
-        enc = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
-        self.hist_enc = nn.TransformerEncoder(enc, hist_layers, norm=nn.LayerNorm(d) if hist_norm else None, enable_nested_tensor=False)
+        if self.hist_bigru and arch != "hz":
+            self.hist_enc = nn.ModuleList([HzLayer(d, heads, dropout, 2, True, bigru=True) for _ in range(hist_layers)])
+            self.hist_enc_n = nn.LayerNorm(d) if hist_norm else None
+        else:
+            enc = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
+            self.hist_enc = nn.TransformerEncoder(enc, hist_layers, norm=nn.LayerNorm(d) if hist_norm else None, enable_nested_tensor=False)
+            self.hist_enc_n = None
         dec = nn.TransformerDecoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
         self.dec = nn.TransformerDecoder(dec, layers)
         self.norm = nn.LayerNorm(d)
@@ -1479,8 +1576,16 @@ class Ranker(nn.Module):
             self.pair_g = nn.Sequential(nn.Linear(3 * p + 4 + (2 if pair_cv else 0) + (2 if covis_seq else 0) + (2 if cfv else 0), 128 * pair_w), nn.GELU(), nn.Dropout(dropout), nn.Linear(128 * pair_w, gout))
             self.pair_user = nn.Linear(128, d)
             self.pair_out = nn.Sequential(nn.Linear(d + d + zdim + 1, 2 * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(2 * d, d))
-            ctx = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
-            self.pair_ctx = nn.TransformerEncoder(ctx, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
+            if self.cat_local:
+                self.pair_ctx = HzLayer(d, heads, dropout, 2, gate=True)
+                self.pair_ctx_n = nn.LayerNorm(d)
+                self.pair_scat = nn.Parameter(torch.linspace(0.0, 6.0, heads))
+                scos_p = torch.tensor([0.0, 4.0, 0.0, 6.0][:heads] + [0.0] * max(0, heads - 4))
+                self.pair_scos = nn.Parameter(scos_p)
+                self.pair_seye = nn.Parameter(torch.zeros(heads))
+            else:
+                ctx = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
+                self.pair_ctx = nn.TransformerEncoder(ctx, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
             if arch == "hybrid":   # гибрид: трансформер и парное внимание в одной сети, смешение их представлений кандидата
                 self.hyb_mix = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, d))
             if pair_stages > 1:   # второй проход: кандидат, уточнённый первым проходом и соседями по ленте, заново смотрит на те же события
@@ -1488,11 +1593,18 @@ class Ranker(nn.Module):
                 self.pair2_hp = nn.Linear(p, p)      # проекции событий считаются один раз (pair_h), второй проход переводит их в своё пространство
                 self.pair2_g = nn.Sequential(nn.Linear(3 * p + 4 + (2 if pair_cv else 0) + (2 if covis_seq else 0) + (2 if cfv else 0), 128), nn.GELU(), nn.Dropout(dropout), nn.Linear(128, gout))
                 self.pair2_out = nn.Sequential(nn.Linear(d + d + zdim + 1, 2 * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(2 * d, d))
-                ctx2 = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
-                self.pair2_ctx = nn.TransformerEncoder(ctx2, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
+                if self.cat_local:
+                    self.pair2_ctx = HzLayer(d, heads, dropout, 2, gate=True)
+                    self.pair2_ctx_n = nn.LayerNorm(d)
+                else:
+                    ctx2 = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
+                    self.pair2_ctx = nn.TransformerEncoder(ctx2, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
         self.head = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
         if self.pseudo_head:
             self.head_pseudo = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
+        if self.cat_local:
+            self.cat_fcat_w = nn.Embedding(256, len(FEATS) * d)
+            nn.init.zeros_(self.cat_fcat_w.weight)
         if self.xcols:   # линейный обход: скор += Linear(все числовые столбцы), старт с нуля
             self.lin_by = nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, 1)
             nn.init.zeros_(self.lin_by.weight)
@@ -1502,7 +1614,7 @@ class Ranker(nn.Module):
             ffn, nb, rk, gate = hz.get("ffn", 2), hz.get("blocks", 2), hz.get("ret", 16), hz.get("gate", True)
             self.hz_hn, self.hz_cn, self.hz_mn = nn.LayerNorm(d), nn.LayerNorm(d), nn.LayerNorm(d)
             self.hz_eu = nn.Linear(128, d)                                  # e_кандидата ⊙ e_пользователя
-            self.hz_enc = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(hist_layers)])
+            self.hz_enc = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate, bigru=self.hist_bigru) for _ in range(hist_layers)])
             self.hz_ret = HzRetrieval(d, rk) if rk > 0 else None
             self.hz_cross = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
             self.hz_self = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
@@ -1515,7 +1627,7 @@ class Ranker(nn.Module):
             if self.hz_cat:   # внимание кандидат × кандидат: свои у голов надбавки «та же категория» и «похожесть» (как cos-приор у внимания к истории)
                 self.hz_sc = nn.Parameter(torch.linspace(0.0, 3.0, heads))
                 self.hz_ss = nn.Parameter(torch.linspace(0.0, 4.0, heads))
-            del self.dec, self.hist_enc
+            del self.dec, self.hist_enc, self.hist_enc_n
         if nxt:   # самообучение: по истории без последнего события предсказать это событие (InfoNCE)
             self.nxt_q = nn.Linear(d, d)
             self.nxt_k = nn.Linear(d, d)
@@ -1559,7 +1671,14 @@ class Ranker(nn.Module):
         cnt = (Sm > 0.8).sum(-1).float().log1p()
         return torch.stack([s_user, s_max, s_max20, top5, s_mean, cnt], -1)
 
-    def _pair_forward(self, b, cn, hn, un, cand, hist, c_mask, h_mask):
+    def _encode_hist(self, mem, mmask):
+        if self.hist_bigru:
+            for L in self.hist_enc:
+                mem = L(mem, None, mmask)
+            return self.hist_enc_n(mem) if self.hist_enc_n is not None else mem
+        return self.hist_enc(mem, src_key_padding_mask=~mmask)
+
+    def _pair_forward(self, b, cn, hn, un, cand, hist, c_mask, h_mask, cat_same=None, S_cc=None):
         """Для каждой пары (кандидат, событие) MLP считает вес внимания и вектор; пулинг по истории — внимание двух температур и счётчик совпадений."""
         S = cos_matrix(cn.float(), hn.float())
         same = (b["c_cat"][:, :, None] == b["h_cat"][:, None, :]).float()
@@ -1569,7 +1688,7 @@ class Ranker(nn.Module):
         if self.pair_hist:                    # контекст истории: событие видит соседние события (иначе пары независимы)
             utok = (self.user(un) + self.user_type)[:, None, :]
             mm = torch.cat([torch.ones(hist.shape[0], 1, dtype=torch.bool, device=hist.device), h_mask], 1)
-            hist = self.hist_enc(torch.cat([utok, hist], 1), src_key_padding_mask=~mm)[:, 1:]
+            hist = self._encode_hist(torch.cat([utok, hist], 1), mm)[:, 1:]
         hp = self.pair_h(hist)
         hm = h_mask[:, None, :]
         self.sel_loss = None
@@ -1629,7 +1748,21 @@ class Ranker(nn.Module):
         hsel = hp
         u = self.pair_user(un)[:, None, :].expand(-1, cand.shape[1], -1)
 
-        def stage(cin, fc, fh, fg, fout, fctx):
+        pbias = None
+        if self.cat_local:
+            M_ = cand.shape[1]
+            if "is_pseudo" in b:
+                pbias = torch.zeros(1, 1, M_, M_, device=cand.device).masked_fill(
+                    ~torch.eye(M_, dtype=torch.bool, device=cand.device)[None, None], -1e4)
+            elif cat_same is not None:
+                with torch.autocast(device_type=cand.device.type, enabled=False):
+                    eye_f = torch.eye(M_, dtype=torch.float32, device=cand.device)[None, None]
+                    pbias = (self.pair_scat.float()[None, :, None, None] * cat_same.float()[:, None]
+                             + self.pair_scos.float()[None, :, None, None] * S_cc.float()[:, None]
+                             + self.pair_seye.float()[None, :, None, None] * eye_f).masked_fill(
+                        ~c_mask[:, None, None, :], -1e4)
+
+        def stage(cin, fc, fh, fg, fout, fctx, fctx_n=None):
             """Один проход: для каждой пары вес внимания и вектор; пулинг двумя температурами и счётчик совпадений."""
             hv = fh(hsel) if fh is not None else hsel
             cpe = fc(cin)[:, :, None, :].expand(-1, -1, hv.shape[2], -1)
@@ -1650,14 +1783,16 @@ class Ranker(nn.Module):
                 a = a[..., 0]
             cnt = (torch.sigmoid(a) * hm.float()).sum(-1, keepdim=True).log1p()
             x = fout(torch.cat([cin, u.to(cin.dtype), zs.to(cin.dtype), cnt.to(cin.dtype)], -1))
+            if self.cat_local:
+                return fctx_n(fctx(x, None, c_mask, pbias))
             if "is_pseudo" in b:
                 diag = ~torch.eye(x.shape[1], dtype=torch.bool, device=x.device)
                 return fctx(x, mask=diag)
             return fctx(x, src_key_padding_mask=~c_mask)
 
-        x = stage(cand, self.pair_c, None, self.pair_g, self.pair_out, self.pair_ctx)
+        x = stage(cand, self.pair_c, None, self.pair_g, self.pair_out, self.pair_ctx, getattr(self, "pair_ctx_n", None))
         if self.pair_stages > 1:
-            x = x + stage(x, self.pair2_c, self.pair2_hp, self.pair2_g, self.pair2_out, self.pair2_ctx)
+            x = x + stage(x, self.pair2_c, self.pair2_hp, self.pair2_g, self.pair2_out, self.pair2_ctx, getattr(self, "pair2_ctx_n", None))
         return x
 
     def forward(self, b, both=False):
@@ -1832,7 +1967,7 @@ class Ranker(nn.Module):
                 self._cf_pair = (Scf, valid)
             num = torch.cat([num.float(), cff], -1)
         S_hz = None
-        if self.xcols or self.arch == "hz":
+        if self.xcols or self.arch == "hz" or self.cat_local:
             with torch.autocast(device_type=cn.device.type, enabled=False):
                 S_hz = torch.einsum("bmd,bhd->bmh", cn.float(), hn.float())
         cat_same, S_cc = None, None
@@ -1840,9 +1975,13 @@ class Ranker(nn.Module):
             num = torch.cat([num.float(), hz_xcols(b, S_hz, sim, c_mask, h_mask, n_c, h_all.sum(1, keepdim=True).float(),
                                                    h_all if self.hist_noemb else None)]
                             + ([hz_catcols(b, sim, c_mask)] if self.hz_cat else []), -1)
+        cat_z_f = None
         if self.cat_ctx:
             cat_x, cat_same, S_cc = hz_cat_xcols(b, cn, sim, c_mask, n_c)
             num = torch.cat([num.float(), cat_x], -1)
+        if self.cat_local:
+            loc_x, cat_z_f, cat_same, S_cc = hz_cat_local(b, cn, S_hz, sim, c_mask, h_mask, cat_same, S_cc)
+            num = torch.cat([num.float(), loc_x], -1)
         if self.xcols:
             self._num = num
         icont = self.item_fn(cn, b["c_cat"]) + self.cat(b["c_cat"])
@@ -1873,6 +2012,9 @@ class Ranker(nn.Module):
                     zr = ((s_own - mu) / (sd + 1e-3)).clamp(-5, 5) * w
                     num = torch.cat([num.float(), (s_own * w)[..., None], zr[..., None]], -1)
         cand = icont + self.cnum(num)
+        if self.cat_local and "is_pseudo" not in b:
+            Wc = self.cat_fcat_w(b["c_cat"]).view(B, M, len(FEATS), self.d)
+            cand = cand + (cat_z_f.to(Wc.dtype)[..., None] * Wc).sum(2)
         if self.fcat:
             fr = b["c_f"].float()
             wm = c_mask[..., None].float()
@@ -1885,7 +2027,7 @@ class Ranker(nn.Module):
             cand = cand + self.idproj_c(self.idemb(b["c_idv"]))
         if self.arch == "pair":
             self.nxt_loss = None
-            x = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask)
+            x = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask, cat_same=cat_same, S_cc=S_cc)
         elif self.arch == "hz":
             self.nxt_loss = None
             utok = (self.user(un) + self.user_type)[:, None, :]
@@ -1923,18 +2065,18 @@ class Ranker(nn.Module):
                 x = Ls(x, None, c_mask, sbias)
         elif self.arch == "hybrid":
             self.nxt_loss = None
-            xp = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask)
+            xp = self._pair_forward(b, cn, hn, un, cand, hist, c_mask, h_mask, cat_same=cat_same, S_cc=S_cc)
             utok = (self.user(un) + self.user_type)[:, None, :]
             mem = torch.cat([utok, hist], 1)
             mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_mask], 1)
-            mem = self.hist_enc(mem, src_key_padding_mask=~mmask)
+            mem = self._encode_hist(mem, mmask)
             xt = self.dec(cand, mem, tgt_key_padding_mask=~c_mask, memory_key_padding_mask=~mmask)
             x = xt + xp + self.hyb_mix(torch.cat([xt, xp], -1))
         else:
             utok = (self.user(un) + self.user_type)[:, None, :]
             mem = torch.cat([utok, hist], 1)
             mmask = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), h_mask], 1)
-            mem = self.hist_enc(mem, src_key_padding_mask=~mmask)
+            mem = self._encode_hist(mem, mmask)
             self.nxt_loss = self._next_event_loss(hn, b, utok) if (self.nxt and self.training and H > 1) else None
             x = self.dec(cand, mem, tgt_key_padding_mask=~c_mask, memory_key_padding_mask=~mmask)
         x = self.norm(x)
@@ -1966,7 +2108,7 @@ class Ranker(nn.Module):
         ms = h_mask[:, 1:]
         B = hn.shape[0]
         mm = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=hn.device), ms], 1)
-        u = self.hist_enc(torch.cat([utok, hs], 1), src_key_padding_mask=~mm)[:, 0]
+        u = self._encode_hist(torch.cat([utok, hs], 1), mm)[:, 0]
         ok = h_mask[:, 0] & ms.any(1)
         if ok.sum() < 2:
             return None
@@ -2162,7 +2304,8 @@ def build_model(cfg):
                   fut_in=(cfg.get("fut_in", False), cfg.get("fut_in_drop", 0.0)), cfv=cfg.get("cfv", False),
                   xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False), cat=cfg.get("hz_cat", False)),
                   xin_k=cfg.get("xin_k", 0), hist_noemb=cfg.get("hist_noemb", False),
-                  cat_ctx=cfg.get("cat_ctx", False), pseudo_head=cfg.get("pseudo_head", False))
+                  cat_ctx=cfg.get("cat_ctx", False), pseudo_head=cfg.get("pseudo_head", False), cat_local=cfg.get("cat_local", False),
+                  hist_bigru=cfg.get("hist_bigru", False))
 
 
 def need_pop(cfg, data, splits):
@@ -2216,7 +2359,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hz_cat", "hist_noemb", "cat_ctx", "pseudo_head"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hz_cat", "hist_noemb", "cat_ctx", "pseudo_head", "cat_local", "hist_bigru"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2922,6 +3065,8 @@ def main():
     ap.add_argument("--hz-nogate", action="store_true", help="arch hz: без гейта внимания")
     ap.add_argument("--cat-ctx", action="store_true", help="arch hz (08.12): приор (та же категория + S_cc + eye) в hz_self и 33 внутрикатегорийных признака")
     ap.add_argument("--pseudo-head", action="store_true", help="--aux-hist (08.12): отдельная голова для псевдо-лент без lin_by (не портит калибровку на тёплых)")
+    ap.add_argument("--cat-local", action="store_true", help="08.12 Wave 2 (поверх --cat-ctx, hz/pair/hybrid): 7 локальных подкластер-разниц двойников + 4 same-cat hist/pcv + покатегорийный наклон cat_fcat + категорийный pair_ctx")
+    ap.add_argument("--hist-bigru", action="store_true", help="08.12 Слагаемое 4: заменить энкодер истории на двунаправленный GRU (HistoryBiGRU с безопасной компактизацией дыр)")
     ap.add_argument("--muon-mom", type=float, default=0.95, help="--opt muon: момент Nesterov")
     ap.add_argument("--sched", default="cosine", choices=["cosine", "wsd"], help="расписание lr: cosine (как было) или wsd (константа + охлаждение)")
     ap.add_argument("--cooldown", type=float, default=0.2, help="--sched wsd: доля шагов охлаждения в конце")
