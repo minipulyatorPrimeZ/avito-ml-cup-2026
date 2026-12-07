@@ -1,5 +1,4 @@
-# 07.12 (only if A:H37 or B --aux-seq far passes Kt >= +0.8e-3 with val2 q>0.9 >= 0): near hz KD students + next-event pseudo-feeds (H37)
-# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + --aux-hist 0.5 --hist-anchor nonfeed; code: main a19086d (nn_rank.py with --hist-anchor)
-# 2 x 4090, one job per GPU; ~1.46x slower than s94 per step (3060 measurement 06.12)
-nn_hz_lead_kd_next_e10_s120   0 --d 192 --epochs 10 --seed 120 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed
-nn_hz_lead_kd_next_e10_s121   1 --d 192 --epochs 10 --seed 121 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed
+# 08.12 night, 2 x 4090: near hz KD students + H37 with 3 history anchors per feed (--hist-k 3; code main 66f1d93). Judge: K / R vs s126, s132, s127 (one anchor)
+# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + --aux-hist W --hist-anchor nonfeed --hist-k 3; one job per GPU; stop rule in RENT_H37.md
+nn_hz_lead_kd_h37k3_e10_s138     0 --d 192 --epochs 10 --seed 138 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3
+nn_hz_lead_kd_h37k3w1_e10_s139   1 --d 192 --epochs 10 --seed 139 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 1.0 --hist-anchor nonfeed --hist-k 3
