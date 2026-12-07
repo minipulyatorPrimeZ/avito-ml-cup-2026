@@ -1072,7 +1072,14 @@ def make_pseudo(tb, n_own=24, n_oth=24, anchor="click", neg="rand"):
     # --hist-anchor (06.12): click — клик из ленты (et 1, src 1; дублирует метки train: 92% позитивов — в истории следующей ленты);
     # nonfeed — все прочие события (2/3 истории: новые цели, которых в метках нет); all — любые
     feed_click = (het == 1) & (hsrc == 1)
-    kind = feed_click if anchor == "click" else (~feed_click if anchor == "nonfeed" else torch.ones_like(hm))
+    if anchor == "click":
+        kind = feed_click
+    elif anchor == "nonfeed":
+        kind = ~feed_click
+    elif anchor == "nonfeed_clean":
+        kind = (~feed_click) & (het != 4) & (het != 7) & (het != 9)
+    else:
+        kind = torch.ones_like(hm)
     ok = hm & kind & (older >= 5)
     rows = ok.any(1).nonzero().squeeze(1)
     A = rows.numel()
@@ -1150,6 +1157,59 @@ def make_pseudo(tb, n_own=24, n_oth=24, anchor="click", neg="rand"):
 
 
 NXC = 41   # --xcols: число доп. столбцов (hz_xcols)
+NCATCTX = 33   # --cat-ctx: внутрикатегорийные относительные признаки (f1..f5, sim, covis/istat/lead) и кластер S_cc
+
+
+def hz_cat_xcols(b, cn, sim, c_mask, n_c):
+    """--cat-ctx (08.12): 6 признаков кластера кандидатов (S_cc в категории и ленте), 17 внутрикатегорийных
+    z-score (f1..f5, 6 сходств, covis[0:2], istat[0,2], lead[2,4]), 6 внутрикатегорийных перцентилей
+    (f1,f2,f4,f5,s_user,s_max) и 4 отрыва от лучшего соперника в категории (s_user,s_max,f5,f4).
+    На псевдо-лентах обнуляется (без утечки состава набора)."""
+    B, M = c_mask.shape
+    if "is_pseudo" in b:
+        return torch.zeros(B, M, NCATCTX, dtype=torch.float32, device=cn.device), None, None
+    with torch.no_grad(), torch.autocast(device_type=cn.device.type, enabled=False):
+        cnf = cn.float()
+        S_cc = torch.einsum("bmd,bnd->bmn", cnf, cnf)
+        eye = torch.eye(M, dtype=torch.bool, device=cn.device)[None]
+        same_cat = (b["c_cat"][:, :, None] == b["c_cat"][:, None, :]) & c_mask[:, None, :] & c_mask[:, :, None]
+        same_oth = same_cat & ~eye
+        n_cat = same_cat.sum(-1).float()
+        n_oth = same_oth.sum(-1).float()
+        has_oth = (n_oth > 0).float()
+        w = c_mask.float()
+        mean_cat_cos = (S_cc * same_oth.float()).sum(-1) / n_oth.clamp(min=1.0) * has_oth
+        s_masked = S_cc.masked_fill(~same_oth, -2.0)
+        max_cat_cos = torch.where(n_oth > 0, s_masked.max(-1).values, torch.zeros_like(mean_cat_cos))
+        k5 = min(5, M)
+        t5v = s_masked.topk(k5, dim=-1).values
+        t5m = (t5v > -1.5).float()
+        top5_cat_cos = (t5v.clamp(min=-1.0) * t5m).sum(-1) / t5m.sum(-1).clamp(min=1.0) * has_oth
+        feed_oth = c_mask[:, None, :] & c_mask[:, :, None] & ~eye
+        mean_feed_cos = (S_cc * feed_oth.float()).sum(-1) / (n_c - 1.0).clamp(min=1.0) * w
+        ndup85_cat = ((S_cc > 0.85) & same_oth).sum(-1).float().log1p()
+        log_cat_n = n_cat.log1p() / 5.0 * w
+        g1 = torch.stack([mean_cat_cos, max_cat_cos, top5_cat_cos, mean_feed_cos, ndup85_cat, log_cat_n], -1)
+        f = b["c_f"].float()
+        z2 = torch.zeros(B, M, 2, dtype=torch.float32, device=cn.device)
+        cv2 = b["c_cv"][..., :2].float() if "c_cv" in b else z2
+        is2 = b["c_ist"][..., [0, 2]].float() if "c_ist" in b else z2
+        ld2 = b["c_lead"][..., [2, 4]].float() if "c_lead" in b else z2
+        raw = torch.cat([f, sim.float(), cv2, is2, ld2], -1)
+        scf = same_cat.float()
+        nc = n_cat[..., None].clamp(min=1.0)
+        mu_c = torch.einsum("bmn,bnk->bmk", scf, raw) / nc
+        var_c = (torch.einsum("bmn,bnk->bmk", scf, raw * raw) / nc - mu_c * mu_c).clamp(min=0.0)
+        z_c = ((raw - mu_c) / (var_c.sqrt() + 1e-3)).clamp(-5.0, 5.0) * has_oth[..., None]
+        pf = torch.stack([f[..., 0], f[..., 1], f[..., 3], f[..., 4], sim[..., 0].float(), sim[..., 1].float()], -1)
+        gt = (pf[:, :, None, :] > pf[:, None, :, :]).float()
+        eq = (pf[:, :, None, :] == pf[:, None, :, :]).float()
+        pct_c = (((gt + 0.5 * eq) * scf[..., None]).sum(2) - 0.5) / n_oth[..., None].clamp(min=1.0) * has_oth[..., None]
+        mf = torch.stack([sim[..., 0].float(), sim[..., 1].float(), f[..., 4], f[..., 3]], -1)
+        best_oth = mf[:, None, :, :].expand(B, M, M, 4).masked_fill(~same_oth[..., None], -1e4).max(2).values
+        margin = (mf - best_oth).clamp(-2.0, 2.0) * has_oth[..., None]
+        out = torch.cat([g1, z_c, pct_c, margin], -1) * w[..., None]
+        return out, same_cat, S_cc
 
 
 def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h, h_all=None):
@@ -1304,9 +1364,11 @@ class HzRetrieval(nn.Module):
 # =============================================================================== model
 class Ranker(nn.Module):
     def __init__(self, d=128, layers=2, hist_layers=1, heads=4, dropout=0.1, xf=False, aux=False, nxt=False,
-                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0, hist_noemb=False):
+                 xf_mode="both", istat=False, catf=False, bias_mlp=False, istat2=False, hf=False, fcat=False, idemb_n=0, cpop=False, covis=False, act="relu", hist_norm=False, arch="trans", pair_hist=False, pair_topk=0, pair_last=0, pair_cv=False, pair_stages=1, pair_heads=1, pair_sel="cos", pair_jit=False, pair_w=1, fut=False, past=False, aux_hist=False, item_mlp=False, lead=False, covis_seq=False, ret=(False, False), fut_in=(False, 0.0), cfv=False, xcols=False, hz=None, xin_k=0, hist_noemb=False, cat_ctx=False, pseudo_head=False):
         super().__init__()
         self.xcols = bool(xcols)   # --xcols (25.11): доп. столбцы в ленте (hz_xcols) + линейный обход в скор
+        self.cat_ctx = bool(cat_ctx)
+        self.pseudo_head = bool(pseudo_head)
         self._num = None
         # --fut-in (21.11, H16 LUPI): привилегированный вход — max cos кандидата с событиями пользователя после ленты (23_fut.py);
         # только при обучении (self.training и есть b["futx"]), с вероятностью fut_in_drop ленте его не дают; на оценке — нули
@@ -1378,6 +1440,7 @@ class Ranker(nn.Module):
         nx += NCFV if cfv else 0
         nx += 4 if self.fut_in else 0
         nx += NXC if self.xcols else 0
+        nx += NCATCTX if self.cat_ctx else 0
         self.hz_cat = bool((hz or {}).get("cat", False)) and arch == "hz" and self.xcols
         nx += NXCAT if self.hz_cat else 0
         self.cnum =nn.Sequential(nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, d), nn.GELU(), nn.Linear(d, d))
@@ -1428,6 +1491,8 @@ class Ranker(nn.Module):
                 ctx2 = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, batch_first=True, norm_first=True)
                 self.pair2_ctx = nn.TransformerEncoder(ctx2, 1, norm=nn.LayerNorm(d), enable_nested_tensor=False)
         self.head = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
+        if self.pseudo_head:
+            self.head_pseudo = nn.Sequential(nn.Linear(d + NSIM, d), nn.GELU(), nn.Linear(d, 1))
         if self.xcols:   # линейный обход: скор += Linear(все числовые столбцы), старт с нуля
             self.lin_by = nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, 1)
             nn.init.zeros_(self.lin_by.weight)
@@ -1442,6 +1507,11 @@ class Ranker(nn.Module):
             self.hz_cross = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
             self.hz_self = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
             self.hz_prior = nn.Parameter(torch.linspace(0.0, 8.0, heads))   # cos-приор логитов cross-attention, своя сила у головы
+            if self.cat_ctx:
+                self.hz_scat = nn.Parameter(torch.linspace(0.0, 6.0, heads))
+                scos_init = torch.tensor([0.0, 4.0, 0.0, 6.0][:heads] + [0.0] * max(0, heads - 4))
+                self.hz_scos = nn.Parameter(scos_init)
+                self.hz_seye = nn.Parameter(torch.zeros(heads))
             if self.hz_cat:   # внимание кандидат × кандидат: свои у голов надбавки «та же категория» и «похожесть» (как cos-приор у внимания к истории)
                 self.hz_sc = nn.Parameter(torch.linspace(0.0, 3.0, heads))
                 self.hz_ss = nn.Parameter(torch.linspace(0.0, 4.0, heads))
@@ -1765,10 +1835,15 @@ class Ranker(nn.Module):
         if self.xcols or self.arch == "hz":
             with torch.autocast(device_type=cn.device.type, enabled=False):
                 S_hz = torch.einsum("bmd,bhd->bmh", cn.float(), hn.float())
+        cat_same, S_cc = None, None
         if self.xcols:
             num = torch.cat([num.float(), hz_xcols(b, S_hz, sim, c_mask, h_mask, n_c, h_all.sum(1, keepdim=True).float(),
                                                    h_all if self.hist_noemb else None)]
                             + ([hz_catcols(b, sim, c_mask)] if self.hz_cat else []), -1)
+        if self.cat_ctx:
+            cat_x, cat_same, S_cc = hz_cat_xcols(b, cn, sim, c_mask, n_c)
+            num = torch.cat([num.float(), cat_x], -1)
+        if self.xcols:
             self._num = num
         icont = self.item_fn(cn, b["c_cat"]) + self.cat(b["c_cat"])
         rec = torch.arange(H, device=hn.device).clamp(max=256)[None, :]
@@ -1831,6 +1906,12 @@ class Ranker(nn.Module):
             if "is_pseudo" in b:
                 sbias = torch.zeros(1, 1, M, M, device=x.device).masked_fill(
                     ~torch.eye(M, dtype=torch.bool, device=x.device)[None, None], -1e4)
+            elif self.cat_ctx and cat_same is not None:
+                with torch.autocast(device_type=x.device.type, enabled=False):
+                    eye_f = torch.eye(M, dtype=torch.float32, device=x.device)[None, None]
+                    sbias = (self.hz_scat.float()[None, :, None, None] * cat_same.float()[:, None]
+                             + self.hz_scos.float()[None, :, None, None] * S_cc.float()[:, None]
+                             + self.hz_seye.float()[None, :, None, None] * eye_f)
             elif self.hz_cat:
                 with torch.autocast(device_type=cn.device.type, enabled=False):
                     cc = torch.einsum("bmd,bnd->bmn", cn.float(), cn.float())
@@ -1860,9 +1941,12 @@ class Ranker(nn.Module):
         # голова в fp32: в bf16 у скора 8 бит мантиссы -> много ничьих в ленте (метрика их штрафует)
         with torch.autocast(device_type=x.device.type, enabled=False):
             z = torch.cat([x.float(), sim.float()], -1)
-            rel = self.head(z).squeeze(-1)
-            if self.xcols:
-                rel = rel + self.lin_by(self._num.float()).squeeze(-1)
+            if self.pseudo_head and "is_pseudo" in b:
+                rel = self.head_pseudo(z).squeeze(-1)
+            else:
+                rel = self.head(z).squeeze(-1)
+                if self.xcols:
+                    rel = rel + self.lin_by(self._num.float()).squeeze(-1)
             self.fut_out = self.head_fut(z).squeeze(-1) if (self.fut and self.training) else None
             if both:
                 return rel, (self.head_prod(z).squeeze(-1) if self.aux else None)
@@ -2077,7 +2161,8 @@ def build_model(cfg):
                   ret=(cfg.get("aux_ret", 0) > 0, cfg.get("ret_feat", False)),
                   fut_in=(cfg.get("fut_in", False), cfg.get("fut_in_drop", 0.0)), cfv=cfg.get("cfv", False),
                   xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False), cat=cfg.get("hz_cat", False)),
-                  xin_k=cfg.get("xin_k", 0), hist_noemb=cfg.get("hist_noemb", False))
+                  xin_k=cfg.get("xin_k", 0), hist_noemb=cfg.get("hist_noemb", False),
+                  cat_ctx=cfg.get("cat_ctx", False), pseudo_head=cfg.get("pseudo_head", False))
 
 
 def need_pop(cfg, data, splits):
@@ -2131,7 +2216,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hz_cat", "hist_noemb"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hz_cat", "hist_noemb", "cat_ctx", "pseudo_head"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2835,6 +2920,8 @@ def main():
     ap.add_argument("--hz-ffn", type=int, default=2, help="arch hz: ширина FFN / d")
     ap.add_argument("--hz-cat", action="store_true", help="arch hz + --xcols (08.12, H39): сравнение внутри категории — столбцы (z, перцентиль) в группе (лента, категория) и надбавки «та же категория» / cos во внимании кандидатов")
     ap.add_argument("--hz-nogate", action="store_true", help="arch hz: без гейта внимания")
+    ap.add_argument("--cat-ctx", action="store_true", help="arch hz (08.12): приор (та же категория + S_cc + eye) в hz_self и 33 внутрикатегорийных признака")
+    ap.add_argument("--pseudo-head", action="store_true", help="--aux-hist (08.12): отдельная голова для псевдо-лент без lin_by (не портит калибровку на тёплых)")
     ap.add_argument("--muon-mom", type=float, default=0.95, help="--opt muon: момент Nesterov")
     ap.add_argument("--sched", default="cosine", choices=["cosine", "wsd"], help="расписание lr: cosine (как было) или wsd (константа + охлаждение)")
     ap.add_argument("--cooldown", type=float, default=0.2, help="--sched wsd: доля шагов охлаждения в конце")
@@ -2854,7 +2941,7 @@ def main():
     ap.add_argument("--hist-oth", type=int, default=24, help="--aux-hist: позитивов других якорей батча в псевдо-ленте")
     ap.add_argument("--hist-neg", default="rand", choices=["rand", "hard"], help="--aux-hist (08.12): отрицательные псевдо-лент: rand — как раньше (84%% из другой категории); hard — та же категория: свои сначала, чужие — похожие из лент батча")
     ap.add_argument("--hist-k", type=int, default=1, help="--aux-hist (07.12): якорей истории на ленту за шаг; потеря — среднее по якорям")
-    ap.add_argument("--hist-anchor", default="click", choices=["click", "nonfeed", "all"], help="--aux-hist (06.12): какие события истории — цели псевдо-лент: click — клик из ленты (как 14.11), nonfeed — все прочие, all — любые")
+    ap.add_argument("--hist-anchor", default="click", choices=["click", "nonfeed", "nonfeed_clean", "all"], help="--aux-hist (06.12): какие события истории — цели псевдо-лент: click — клик из ленты (как 14.11), nonfeed — все прочие, nonfeed_clean — без шумных et in {4,7,9}, all — любые")
     ap.add_argument("--fp32-sim", action="store_true", help="матрицы cos кандидат x история в fp32 (при обучении; в predict — переопределяет чекпойнт)")
     ap.add_argument("--feed-eq", type=float, default=0.0,
                     help="равный вес лент в градиенте: потеря x (лент в батче / N); N ~ среднее число лент в батче (130); 0 = выкл")
