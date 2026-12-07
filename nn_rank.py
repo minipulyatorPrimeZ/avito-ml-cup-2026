@@ -1192,6 +1192,27 @@ def hz_xcols(b, S, sim, c_mask, h_mask, n_c, n_h, h_all=None):
         return out * w
 
 
+NXCAT = 17   # --hz-cat: столбцы внутри (ленты, категории)
+
+
+def hz_catcols(b, sim, c_mask):
+    """--hz-cat (08.12, H39): место кандидата среди товаров ЕГО категории в ленте: z-score f1..f5 и 6 сходств (11), перцентиль f (5),
+    log числа товаров категории (1). Раньше все относительные столбцы (hz_xcols) считались по всей ленте. В псевдо-лентах — нули (состав набора выдаёт позитив)."""
+    with torch.no_grad(), torch.autocast(device_type=sim.device.type, enabled=False):
+        w = c_mask[..., None].float()
+        f = b["c_f"].float()
+        raw = torch.cat([f, sim.float()], -1) * w
+        g = ((b["c_cat"][:, :, None] == b["c_cat"][:, None, :]) & c_mask[:, None, :] & c_mask[:, :, None]).float()      # [B, M, M]
+        n = g.sum(-1, keepdim=True).clamp(min=1.0)
+        mu = g @ raw / n
+        sd = (g @ (raw * raw) / n - mu * mu).clamp(min=0.0).sqrt()
+        z = ((raw - mu) / (sd + 1e-3)).clamp(-5, 5) * (n > 1.5).float()
+        cmp = (f[:, :, None, :] > f[:, None, :, :]).float() + 0.5 * (f[:, :, None, :] == f[:, None, :, :]).float()
+        pct = ((cmp * g[..., None]).sum(2) - 0.5) / (n - 1.0).clamp(min=1.0)
+        out = torch.cat([z, pct, n.log() / 5.0], -1) * w
+        return out * 0.0 if "is_pseudo" in b else out
+
+
 class HzAttn(nn.Module):
     """Многоголовое внимание (25.11, arch hz): Q, K, V — отдельные матрицы; аддитивное смещение логитов по головам (cos-приор);
     выход каждой головы умножается на sigmoid(W·запрос) (гейт) до выходной проекции."""
@@ -1357,6 +1378,8 @@ class Ranker(nn.Module):
         nx += NCFV if cfv else 0
         nx += 4 if self.fut_in else 0
         nx += NXC if self.xcols else 0
+        self.hz_cat = bool((hz or {}).get("cat", False)) and arch == "hz" and self.xcols
+        nx += NXCAT if self.hz_cat else 0
         self.cnum =nn.Sequential(nn.Linear(len(FEATS) + 1 + NSIM + 2 + nx, d), nn.GELU(), nn.Linear(d, d))
         self.user_type = nn.Parameter(torch.zeros(d))
         enc = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout, activation=act, batch_first=True, norm_first=True)
@@ -1419,6 +1442,9 @@ class Ranker(nn.Module):
             self.hz_cross = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
             self.hz_self = nn.ModuleList([HzLayer(d, heads, dropout, ffn, gate) for _ in range(nb)])
             self.hz_prior = nn.Parameter(torch.linspace(0.0, 8.0, heads))   # cos-приор логитов cross-attention, своя сила у головы
+            if self.hz_cat:   # внимание кандидат × кандидат: свои у голов надбавки «та же категория» и «похожесть» (как cos-приор у внимания к истории)
+                self.hz_sc = nn.Parameter(torch.linspace(0.0, 3.0, heads))
+                self.hz_ss = nn.Parameter(torch.linspace(0.0, 4.0, heads))
             del self.dec, self.hist_enc
         if nxt:   # самообучение: по истории без последнего события предсказать это событие (InfoNCE)
             self.nxt_q = nn.Linear(d, d)
@@ -1741,7 +1767,8 @@ class Ranker(nn.Module):
                 S_hz = torch.einsum("bmd,bhd->bmh", cn.float(), hn.float())
         if self.xcols:
             num = torch.cat([num.float(), hz_xcols(b, S_hz, sim, c_mask, h_mask, n_c, h_all.sum(1, keepdim=True).float(),
-                                                   h_all if self.hist_noemb else None)], -1)
+                                                   h_all if self.hist_noemb else None)]
+                            + ([hz_catcols(b, sim, c_mask)] if self.hz_cat else []), -1)
             self._num = num
         icont = self.item_fn(cn, b["c_cat"]) + self.cat(b["c_cat"])
         rec = torch.arange(H, device=hn.device).clamp(max=256)[None, :]
@@ -1804,6 +1831,12 @@ class Ranker(nn.Module):
             if "is_pseudo" in b:
                 sbias = torch.zeros(1, 1, M, M, device=x.device).masked_fill(
                     ~torch.eye(M, dtype=torch.bool, device=x.device)[None, None], -1e4)
+            elif self.hz_cat:
+                with torch.autocast(device_type=cn.device.type, enabled=False):
+                    cc = torch.einsum("bmd,bnd->bmn", cn.float(), cn.float())
+                    sc = (b["c_cat"][:, :, None] == b["c_cat"][:, None, :]).float()
+                    sbias = (self.hz_sc.float()[None, :, None, None] * sc[:, None] + self.hz_ss.float()[None, :, None, None] * cc[:, None]).masked_fill(
+                        ~c_mask[:, None, None, :], -1e4)
             for Lc, Ls in zip(self.hz_cross, self.hz_self):
                 x = Lc(x, mem, mmask, bias)
                 x = Ls(x, None, c_mask, sbias)
@@ -2043,7 +2076,7 @@ def build_model(cfg):
                   cfg.get("cpop", False), cfg.get("covis", False), cfg.get("act", "relu"), cfg.get("hist_norm", False), cfg.get("arch", "trans"), cfg.get("pair_hist", False), cfg.get("pair_topk", 0), cfg.get("pair_last", 0), cfg.get("pair_cv", False), cfg.get("pair_stages", 1), cfg.get("pair_heads", 1), cfg.get("pair_sel", "cos"), cfg.get("pair_jit", False), cfg.get("pair_w", 1), cfg.get("aux_fut", 0) > 0, cfg.get("past", False), cfg.get("aux_hist", 0) > 0, (cfg.get("item_mlp", False), cfg.get("item_mlp_h", 2), cfg.get("item_film", False)), lead=cfg.get("lead", False), covis_seq=cfg.get("covis_seq", False),
                   ret=(cfg.get("aux_ret", 0) > 0, cfg.get("ret_feat", False)),
                   fut_in=(cfg.get("fut_in", False), cfg.get("fut_in_drop", 0.0)), cfv=cfg.get("cfv", False),
-                  xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False)),
+                  xcols=cfg.get("xcols", False), hz=dict(ffn=cfg.get("hz_ffn", 2), blocks=cfg.get("hz_blocks", 2), ret=cfg.get("hz_ret", 16), gate=not cfg.get("hz_nogate", False), cat=cfg.get("hz_cat", False)),
                   xin_k=cfg.get("xin_k", 0), hist_noemb=cfg.get("hist_noemb", False))
 
 
@@ -2098,7 +2131,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hz_cat", "hist_noemb"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2800,6 +2833,7 @@ def main():
     ap.add_argument("--hz-ret", type=int, default=16, help="arch hz: число событий в поиске TabR (0 — без поиска)")
     ap.add_argument("--hz-blocks", type=int, default=2, help="arch hz: пар блоков (cross-attention + self-attention кандидатов)")
     ap.add_argument("--hz-ffn", type=int, default=2, help="arch hz: ширина FFN / d")
+    ap.add_argument("--hz-cat", action="store_true", help="arch hz + --xcols (08.12, H39): сравнение внутри категории — столбцы (z, перцентиль) в группе (лента, категория) и надбавки «та же категория» / cos во внимании кандидатов")
     ap.add_argument("--hz-nogate", action="store_true", help="arch hz: без гейта внимания")
     ap.add_argument("--muon-mom", type=float, default=0.95, help="--opt muon: момент Nesterov")
     ap.add_argument("--sched", default="cosine", choices=["cosine", "wsd"], help="расписание lr: cosine (как было) или wsd (константа + охлаждение)")
