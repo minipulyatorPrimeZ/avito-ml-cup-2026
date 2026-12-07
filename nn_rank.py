@@ -2078,7 +2078,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2313,11 +2313,16 @@ def cmd_train(args, data, dev):
                     run_rok = run_rok + okr.detach()
                     run_rn += 1
             if args.aux_hist > 0:
-                pb = make_pseudo(tb, args.hist_own, args.hist_oth, args.hist_anchor)
-                if pb is not None:
+                lhs = []
+                for _ in range(args.hist_k):     # --hist-k: сколько якорей истории на ленту за шаг (среднее потерь — вес цели прежний, меток больше)
+                    pb = make_pseudo(tb, args.hist_own, args.hist_oth, args.hist_anchor)
+                    if pb is None:
+                        break
                     with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
                         prel = model(pb)
-                    lh = -F.log_softmax(prel.float().masked_fill(~pb["c_mask"], -1e4), 1)[:, 0].mean()
+                    lhs.append(-F.log_softmax(prel.float().masked_fill(~pb["c_mask"], -1e4), 1)[:, 0].mean())
+                if lhs:
+                    lh = torch.stack(lhs).mean()
                     loss = loss + args.aux_hist * lh
                     run_h = run_h + lh.detach()
                     run_hn += 1
@@ -2793,6 +2798,7 @@ def main():
                     help="вес псевдо-лент из кликов истории (make_pseudo; только --arch pair); 0 = выкл")
     ap.add_argument("--hist-own", type=int, default=24, help="--aux-hist: некликнутых кандидатов своей ленты в псевдо-ленте")
     ap.add_argument("--hist-oth", type=int, default=24, help="--aux-hist: позитивов других якорей батча в псевдо-ленте")
+    ap.add_argument("--hist-k", type=int, default=1, help="--aux-hist (07.12): якорей истории на ленту за шаг; потеря — среднее по якорям")
     ap.add_argument("--hist-anchor", default="click", choices=["click", "nonfeed", "all"], help="--aux-hist (06.12): какие события истории — цели псевдо-лент: click — клик из ленты (как 14.11), nonfeed — все прочие, all — любые")
     ap.add_argument("--fp32-sim", action="store_true", help="матрицы cos кандидат x история в fp32 (при обучении; в predict — переопределяет чекпойнт)")
     ap.add_argument("--feed-eq", type=float, default=0.0,
