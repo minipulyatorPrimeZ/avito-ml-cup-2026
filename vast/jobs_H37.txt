@@ -1,4 +1,5 @@
-# 08.12 night, 2 x 4090: near hz KD students + H37 with 3 history anchors per feed (--hist-k 3; code main 66f1d93). Judge: K / R vs s126, s132, s127 (one anchor)
-# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + --aux-hist W --hist-anchor nonfeed --hist-k 3; one job per GPU; stop rule in RENT_H37.md
-nn_hz_lead_kd_h37k3_e10_s138     0 --d 192 --epochs 10 --seed 138 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3
-nn_hz_lead_kd_h37k3w1_e10_s139   1 --d 192 --epochs 10 --seed 139 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 1.0 --hist-anchor nonfeed --hist-k 3
+# 08.12 night: near hz KD students + H37 with 3 history anchors per feed; judge K / R vs s126, s132, s127 (one anchor, random negatives)
+# s138: 3 anchors, negatives as before (84% other category); s139: 3 anchors + --hist-neg hard (same-category negatives). s139 - s138 = effect of negatives, s138 - H37 = effect of 3 anchors
+# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + flags below; one job per GPU (two also fit: ~8-10 GB each); stop rule in RENT_H37.md
+nn_hz_lead_kd_h37k3_e10_s138      0 --d 192 --epochs 10 --seed 138 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3
+nn_hz_lead_kd_h37k3hn_e10_s139    1 --d 192 --epochs 10 --seed 139 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed --hist-k 3 --hist-neg hard

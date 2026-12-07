@@ -1057,7 +1057,7 @@ class ItemTower(nn.Module):
         return self.lin(x) + self.mlp[2](hid)
 
 
-def make_pseudo(tb, n_own=24, n_oth=24, anchor="click"):
+def make_pseudo(tb, n_own=24, n_oth=24, anchor="click", neg="rand"):
     """--aux-hist (Fable, отчёт A, H1): псевдо-ленты из кликов истории. Якорь k — событие истории (event_type 1, source 1:
     клик из ленты, то же целевое действие) с >= 5 более старыми событиями. Позитив — товар h[k]; история — события старше k
     (сдвинуты к началу; события того же товара, что позитив, убраны — как фильтр платформы); негативы — некликнутые кандидаты
@@ -1101,7 +1101,10 @@ def make_pseudo(tb, n_own=24, n_oth=24, anchor="click"):
     cm = tb["c_mask"][rows]
     M = cm.shape[1]
     no = min(n_own, M)
-    sv, si = torch.rand(A, M, device=dev).masked_fill(~(cm & (tb["target"][rows] < 0.5)), -1.0).topk(no, 1)
+    key_ = torch.rand(A, M, device=dev)
+    if neg == "hard":                 # --hist-neg hard: сначала товары своей ленты той же категории, что позитив (задача «внутри категории», как в настоящей ленте)
+        key_ = key_ + (tb["c_cat"][rows] == pc[:, None]).float()
+    sv, si = key_.masked_fill(~(cm & (tb["target"][rows] < 0.5)), -1.0).topk(no, 1)
     own_ok = sv > -0.5
     own_e = tb["c_emb"][rows].gather(1, si[..., None].expand(-1, -1, tb["c_emb"].shape[-1]))
     own_c = tb["c_cat"][rows].gather(1, si)
@@ -1111,10 +1114,27 @@ def make_pseudo(tb, n_own=24, n_oth=24, anchor="click"):
     inv[perm] = ar
     oi = perm[(inv[:, None] + 1 + torch.arange(nb, device=dev)[None, :]) % A]
     oth_e, oth_c = pe[oi], pc[oi]
+    hard_ok = None
+    if neg == "hard":                 # чужие отрицательные — похожие товары той же категории из лент других пользователей батча (случайная треть пула, без почти-копий позитива)
+        cb, cmb = tb["c_emb"], tb["c_mask"]
+        Bc, Mc = cmb.shape
+        fl = cmb.reshape(-1).nonzero().squeeze(1)
+        fl = fl[torch.rand(fl.numel(), device=dev) < 0.34]
+        k2 = min(n_oth, fl.numel())
+        with torch.autocast(device_type=dev.type, enabled=False), torch.no_grad():
+            pool = F.normalize(cb.reshape(Bc * Mc, -1)[fl].float(), dim=-1)
+            cs = F.normalize(pe.float(), dim=-1) @ pool.T
+            bad = (tb["c_cat"].reshape(-1)[fl][None, :] != pc[:, None]) | ((fl // Mc)[None, :] == rows[:, None]) | (cs > 0.97)
+            vv, ii = cs.masked_fill(bad, -9.0).topk(k2, 1)
+        hard_ok = vv > -8.0
+        hi = fl[ii]
+        oth_e, oth_c = cb.reshape(Bc * Mc, -1)[hi], tb["c_cat"].reshape(-1)[hi]
     with torch.autocast(device_type=dev.type, enabled=False):
         on = F.normalize(oth_e.float(), dim=-1)
         inh = (torch.einsum("abd,ahd->abh", on, F.normalize(he.float(), dim=-1)) > 0.99999) & hmr[:, None, :]
         oth_ok = ~inh.any(-1)
+        if hard_ok is not None:
+            oth_ok = oth_ok & hard_ok
     out["c_emb"] = torch.cat([pe[:, None], own_e, oth_e], 1)
     out["c_cat"] = torch.cat([pc[:, None], own_c, oth_c], 1)
     out["c_mask"] = torch.cat([torch.ones(A, 1, dtype=torch.bool, device=dev), own_ok, oth_ok], 1)
@@ -2078,7 +2098,7 @@ def need_pop(cfg, data, splits):
 def cmd_train(args, data, dev):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
+    cfg = {k: getattr(args, k) for k in ["d", "layers", "hist_layers", "heads", "dropout", "hmax", "loss", "xf", "xf_mode", "aux_pos", "aux_next", "istat", "catf", "bias_mlp", "istat2", "hf", "fcat", "idemb", "cpop", "dw", "covis", "act", "hist_norm", "rnd_w", "exposed", "arch", "pair_hist", "pair_topk", "pair_last", "pair_cv", "pair_stages", "pair_heads", "pair_sel", "pair_jit", "pair_w", "aux_clean", "aux_fut", "fut_tau", "fut_col", "past", "fp32_sim", "feed_eq", "aux_hist", "hist_own", "hist_oth", "hist_anchor", "hist_k", "hist_neg", "item_mlp", "item_mlp_h", "item_film", "distill", "distill_tau", "lead", "lead_drop", "covis_seq", "cf_drop", "aux_ret", "ret_feat", "ret_neg", "fut_in", "fut_in_drop", "aux_wcat", "wcat_tau", "aux_shuffle", "cfv", "opt", "sched", "cooldown", "muon_mom", "xcols", "hz_ret", "hz_blocks", "hz_ffn", "hz_nogate", "hist_noemb"]}
     cfg["distill_dir"] = None if args.distill_dir is None else str(args.distill_dir)
     cfg["lead_dir"] = str(args.lead_dir) if args.lead else None
     if args.distill > 0:
@@ -2315,7 +2335,7 @@ def cmd_train(args, data, dev):
             if args.aux_hist > 0:
                 lhs = []
                 for _ in range(args.hist_k):     # --hist-k: сколько якорей истории на ленту за шаг (среднее потерь — вес цели прежний, меток больше)
-                    pb = make_pseudo(tb, args.hist_own, args.hist_oth, args.hist_anchor)
+                    pb = make_pseudo(tb, args.hist_own, args.hist_oth, args.hist_anchor, args.hist_neg)
                     if pb is None:
                         break
                     with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
@@ -2798,6 +2818,7 @@ def main():
                     help="вес псевдо-лент из кликов истории (make_pseudo; только --arch pair); 0 = выкл")
     ap.add_argument("--hist-own", type=int, default=24, help="--aux-hist: некликнутых кандидатов своей ленты в псевдо-ленте")
     ap.add_argument("--hist-oth", type=int, default=24, help="--aux-hist: позитивов других якорей батча в псевдо-ленте")
+    ap.add_argument("--hist-neg", default="rand", choices=["rand", "hard"], help="--aux-hist (08.12): отрицательные псевдо-лент: rand — как раньше (84%% из другой категории); hard — та же категория: свои сначала, чужие — похожие из лент батча")
     ap.add_argument("--hist-k", type=int, default=1, help="--aux-hist (07.12): якорей истории на ленту за шаг; потеря — среднее по якорям")
     ap.add_argument("--hist-anchor", default="click", choices=["click", "nonfeed", "all"], help="--aux-hist (06.12): какие события истории — цели псевдо-лент: click — клик из ленты (как 14.11), nonfeed — все прочие, all — любые")
     ap.add_argument("--fp32-sim", action="store_true", help="матрицы cos кандидат x история в fp32 (при обучении; в predict — переопределяет чекпойнт)")
