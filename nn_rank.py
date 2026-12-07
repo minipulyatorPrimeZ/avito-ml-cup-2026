@@ -314,6 +314,7 @@ NLEAD = 6         # [есть показ в окне, log1p n, 10·Δf5 перв
 LEAD_HMAX = 96.0  # обучение: окно будущего ленты ~ U(0, 96 ч), не больше доступного; оценка: всё доступное (до 96 ч)
 LEAD_VAL = "day"  # val: day — до конца своего дня (как последний день привата); full — 96 ч (поток val ∪ test с пропусками дней)
 LEAD_CAP = None   # только оценка (eval_val2 --lead-cap K): будущее не дальше конца (свой день + K); эмуляция дней привата на val2 (Fable E)
+LEAD_ROUND_UP = 0.0  # 06.12, только оценка: > 0 — окно канала округляется вверх, не выше этого числа часов (48 / 96); 0 — как раньше (вниз)
 VAL_FOLD = None      # 05.12 (--ft-val-fold k --ft-val-nfold n): (k, n) — val делится на фолды по пользователю
 LEAD_FIXWIN = False  # 02.12 (--lead-fixwin): окно будущего ленты = U(0, 96 ч) по хешу feed_id — одинаково при обучении, у учителя (27_teacher) и в каждой эпохе
 LEAD_FIXWIN_ALL = False  # 27_teacher.py --lead-fixwin: то же окно и при предсказании учителя на train
@@ -703,6 +704,12 @@ class Block:
             if LEAD_FIXWIN and (self.ld_rng is not None or LEAD_FIXWIN_ALL):
                 u = ((self.feed_id[feeds].astype(np.uint64) * np.uint64(2654435761) + np.uint64(12345)) % np.uint64(1000003)).astype(np.float64) / 1000003.0
                 h = np.minimum(u * LEAD_HMAX, av)
+            if LEAD_ROUND_UP and self.ld_rng is None:
+                # 06.12 (только оценка): окно округляется ВВЕРХ до ближайшего W ≥ доступного, не выше LEAD_ROUND_UP ч;
+                # за концом данных показов нет — окно «с запасом» возвращает показы, которые округление вниз выбрасывало
+                cap_i = int(np.searchsorted(LEAD_W, LEAD_ROUND_UP, side="left"))
+                ju = np.minimum(np.searchsorted(LEAD_W, np.minimum(av, LEAD_ROUND_UP), side="left"), cap_i)
+                h = np.where(av > 0, LEAD_W[ju], 0.0)
             if LEAD_OFF:
                 h = np.zeros_like(h)
             elif self.ld_rng is not None and LEAD_DROP > 0:

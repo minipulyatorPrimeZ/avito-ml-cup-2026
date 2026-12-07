@@ -1,5 +1,5 @@
 import pyarrow.parquet as pq, numpy as np
-a = pq.read_table("D:/avitoTech/merge/submission_ab50_qwin9.parquet").to_pandas()
+a = pq.read_table("D:/avitoTech/merge/submission_ab50_qwinpop.parquet").to_pandas()
 b = pq.read_table("D:/avitoTech/merge/submission_ab50_qwin.parquet").to_pandas()
 s = pq.read_table("D:/avitoTech/sample_submission.parquet", columns=["feed_id","item_id"]).to_pandas()
 print(len(a), len(s), a.score.isna().sum(), a.columns.tolist(), a.dtypes.tolist())

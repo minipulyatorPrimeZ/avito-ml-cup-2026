@@ -1,0 +1,5 @@
+# 07.12 (only if A:H37 or B --aux-seq far passes Kt >= +0.8e-3 with val2 q>0.9 >= 0): near hz KD students + next-event pseudo-feeds (H37)
+# recipe = nn_hz_lead_kd_e10_s94 (jobs_A.txt) + --aux-hist 0.5 --hist-anchor nonfeed; code: main a19086d (nn_rank.py with --hist-anchor)
+# 2 x 4090, one job per GPU; ~1.46x slower than s94 per step (3060 measurement 06.12)
+nn_hz_lead_kd_next_e10_s120   0 --d 192 --epochs 10 --seed 120 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed
+nn_hz_lead_kd_next_e10_s121   1 --d 192 --epochs 10 --seed 121 --exclude-dir /workspace/exclude --lead-fixwin --distill 1.0 --distill-dir /workspace/feats/teach_hz7L --aux-hist 0.5 --hist-anchor nonfeed

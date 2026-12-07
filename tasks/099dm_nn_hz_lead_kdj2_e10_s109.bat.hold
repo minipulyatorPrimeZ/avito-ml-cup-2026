@@ -1,0 +1,7 @@
+@echo off
+REM 05.12 J2 seed 2 (only if s107 passes: K >= +0.0005 vs mean s94/s96, R >= -0.0005)
+if not exist D:\avitoTech\feats\teach_j2cp\DONE exit /b
+if not exist runs\nn_hz_lead_kdj2_e10_s109\submission.parquet (
+  %PY% nn_rank.py train --data "%DATA%" --out runs\nn_hz_lead_kdj2_e10_s109 --seed 109 --epochs 10 --opt muon --sched wsd --lr 1e-3 --wd 0.02 --warmup 500 --aux-pos 1.0 --aux-tau 3 --eval-every 15000 --ema 0.999 --istat --covis --hist-norm --item-mlp --fp32-sim --lead --lead-dir D:\avitoTech\feats\lead_rnd --arch hz --d 192 --heads 4 --xcols --pair-cv --exclude-dir %FEATS%\train --lead-fixwin --distill 1.0 --distill-dir D:\avitoTech\feats\teach_j2cp >> runs_nn_hz_lead_kdj2_e10_s109.log 2>&1
+)
+if exist runs\nn_hz_lead_kdj2_e10_s109\submission.parquet echo done > tasks\099dm_nn_hz_lead_kdj2_e10_s109.done
