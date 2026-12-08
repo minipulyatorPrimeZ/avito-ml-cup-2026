@@ -1,0 +1,29 @@
+{
+  "slot": "GAZAVA_S3_14M_GEN2_w65_b20_0812",
+  "description": "Slot 3 (08.12): 14 clean last.pt models — Core S2 (9m) + 4x Warm-Start 11ep (s188w, s187w, s189w, s186w) + d=384+k=3 (s170), 0% TTH, P2a_sep w_a=0.65, beta=0.20, g_dose=0.89",
+  "public_ndcg30": 0.4027799351,
+  "output_sha256": "2bafcb7378d9b85d1037a4e04d988bd55a6817032e8d30834c74304e9139e825",
+  "w_a": 0.65,
+  "beta": 0.20,
+  "g_dose": 0.89,
+  "w_old": 0.0,
+  "anchor_kd7": 0.0,
+  "block_H": [
+    {"name": "s143",  "path": "test_preds/test_s143.parquet",       "weight": 2.0},
+    {"name": "s149",  "path": "test_preds/test_s149_last.parquet",  "weight": 2.0},
+    {"name": "s138",  "path": "test_preds/test_s138_last.parquet",  "weight": 2.0},
+    {"name": "s153",  "path": "test_preds/test_s153.parquet",       "weight": 2.0},
+    {"name": "s142",  "path": "test_preds/test_s142.parquet",       "weight": 1.0},
+    {"name": "s145",  "path": "test_preds/test_s145.parquet",       "weight": 1.0},
+    {"name": "s152",  "path": "test_preds/test_s152.parquet",       "weight": 1.0},
+    {"name": "s188w", "path": "test_preds/test_s188w_last.parquet", "weight": 1.0},
+    {"name": "s187w", "path": "test_preds/test_s187w_last.parquet", "weight": 1.0},
+    {"name": "s189w", "path": "test_preds/test_s189w_last.parquet", "weight": 1.0},
+    {"name": "s170",  "path": "test_preds/test_s170_last.parquet",  "weight": 1.0}
+  ],
+  "block_G": [
+    {"name": "s147",  "path": "test_preds/test_s147_last.parquet",  "weight": 1.0},
+    {"name": "s148",  "path": "test_preds/test_s148_last.parquet",  "weight": 1.0},
+    {"name": "s186w", "path": "test_preds/test_s186w_last.parquet", "weight": 1.0}
+  ]
+}

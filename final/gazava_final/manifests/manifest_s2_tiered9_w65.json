@@ -1,0 +1,24 @@
+{
+  "slot": "GAZAVA_S2_TIERED9_lastBG_w65_b20_0812",
+  "description": "Slot 2 (08.12): TIERED9_lastBG — 9 clean last.pt models (7 SA + 2 BiGRU), 0% TTH, P2a_sep w_a=0.65, beta=0.20, g_dose=0.89",
+  "public_ndcg30": 0.4027066715,
+  "output_sha256": "6af91e0baf408248f2afa4cde5a639a54c6ce55b57baf2b1ca402a3a22e3d9fd",
+  "w_a": 0.65,
+  "beta": 0.20,
+  "g_dose": 0.89,
+  "w_old": 0.0,
+  "anchor_kd7": 0.0,
+  "block_H": [
+    {"name": "s143", "path": "test_preds/test_s143.parquet", "weight": 2.0},
+    {"name": "s149", "path": "test_preds/test_s149_last.parquet", "weight": 2.0},
+    {"name": "s138", "path": "test_preds/test_s138_last.parquet", "weight": 2.0},
+    {"name": "s153", "path": "test_preds/test_s153.parquet", "weight": 2.0},
+    {"name": "s142", "path": "test_preds/test_s142.parquet", "weight": 1.0},
+    {"name": "s145", "path": "test_preds/test_s145.parquet", "weight": 1.0},
+    {"name": "s152", "path": "test_preds/test_s152.parquet", "weight": 1.0}
+  ],
+  "block_G": [
+    {"name": "s147", "path": "test_preds/test_s147_last.parquet", "weight": 1.0},
+    {"name": "s148", "path": "test_preds/test_s148_last.parquet", "weight": 1.0}
+  ]
+}

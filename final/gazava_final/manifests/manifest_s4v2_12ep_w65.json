@@ -1,0 +1,31 @@
+{
+  "slot": "GAZAVA_S4v2_12EP_S203W_S181_w65_b22_0812",
+  "description": "Slot 4 v2 (08.12): 16 models — 12ep Warm-Start core (s196w, s203w, s194w, s181, s179) with TTH_A=20.1%, P2a_sep w_a=0.65, beta=0.22, g_dose=0.89",
+  "public_ndcg30": 0.402758,
+  "output_sha256": "bab618d5c0d9ddce927bb461198dc2fef55139404aabde8ae15cf93ea4751fa8",
+  "w_a": 0.65,
+  "beta": 0.22,
+  "g_dose": 0.89,
+  "w_old": 0.0,
+  "anchor_kd7": 0.0,
+  "block_H": [
+    {"name": "s196w", "path": "test_preds/test_s196w_last.parquet", "weight": 2.0},
+    {"name": "s203w", "path": "test_preds/test_s203w_last.parquet", "weight": 1.0},
+    {"name": "s194w", "path": "test_preds/test_s194w_last.parquet", "weight": 2.0},
+    {"name": "s138",  "path": "test_preds/test_s138_last.parquet",  "weight": 2.0},
+    {"name": "s153",  "path": "test_preds/test_s153.parquet",       "weight": 2.0},
+    {"name": "s142",  "path": "test_preds/test_s142.parquet",       "weight": 1.0},
+    {"name": "s145",  "path": "test_preds/test_s145.parquet",       "weight": 1.0},
+    {"name": "s152",  "path": "test_preds/test_s152.parquet",       "weight": 1.0},
+    {"name": "s188w", "path": "test_preds/test_s188w_last.parquet", "weight": 1.0},
+    {"name": "s187w", "path": "test_preds/test_s187w_last.parquet", "weight": 1.0},
+    {"name": "s181",  "path": "test_preds/test_s181_last.parquet",  "weight": 1.0},
+    {"name": "s170",  "path": "test_preds/test_s170_last.parquet",  "weight": 1.0}
+  ],
+  "block_G": [
+    {"name": "s147",  "path": "test_preds/test_s147_last.parquet",  "weight": 1.0},
+    {"name": "s148",  "path": "test_preds/test_s148_last.parquet",  "weight": 1.0},
+    {"name": "s186w", "path": "test_preds/test_s186w_last.parquet", "weight": 1.0},
+    {"name": "s179",  "path": "test_preds/test_s179_last.parquet",  "weight": 1.0}
+  ]
+}

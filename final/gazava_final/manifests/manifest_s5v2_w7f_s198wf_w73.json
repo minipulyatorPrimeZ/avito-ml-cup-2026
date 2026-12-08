@@ -1,0 +1,29 @@
+{
+  "name": "GAZAVA_S5V2_W7F_S198WF_0KD_w73_b20_0812",
+  "description": "Финальный Слот 5 v2 команды GAZAVA (08.12): W7F (13 чистых моделей, 0% TTH, 9 H + 4 G), 100%-доохлаждённая s198wf (d=384, w=2.0) + s201w (0-KD, w=1.5) + s196w (w=2.5) + s205w/s188w/s181/s187w/s200w/s170 и BiGRU-блок s147/s148/s186w/s197w; P2a_sep + wzp, w_a=0.73, beta=0.20, g_dose=0.89.",
+  "mode": "P2a_sep",
+  "w_a": 0.73,
+  "beta": 0.20,
+  "g_dose": 0.89,
+  "w_old": 0.0,
+  "anchor_kd7": 0.0,
+  "submission_file": "submission_gazava_s5v2_w7f_s198wf_0kd_w73_b20_0812.parquet",
+  "submission_sha256": "6075c5acfd5227a33917de60bbe8a116350b988b6d00aba4b0a511329aaa79cd",
+  "block_H": [
+    {"name": "s196w",  "path": "test_preds/test_s196w_last.parquet",  "weight": 2.5, "sha256": "369ba43b605b016c30b7f81771853292583d2f41ff69fa8780a706a678a7c4ac"},
+    {"name": "s198wf", "path": "test_preds/test_s198wf_last.parquet", "weight": 2.0, "sha256": "d9e5c3d5cb84abca249b19ab225065589e98099f9835e02a8341c97b55a0773d"},
+    {"name": "s201w",  "path": "test_preds/test_s201w_last.parquet",  "weight": 1.5, "sha256": "3f7b6a87c56cf1f5073992d79b3d6f9d70951aee1a949bae0cd3021468a59d87"},
+    {"name": "s205w",  "path": "test_preds/test_s205w_last.parquet",  "weight": 1.5, "sha256": "5c91512d638ecdcce8a5e142db7fbd0c1966a1b3da1124ecf3ab852cbbd78fe7"},
+    {"name": "s188w",  "path": "test_preds/test_s188w_last.parquet",  "weight": 1.5, "sha256": "b567c67473a77deb9962b7ca5638a86aa910bbe90220dc218da2705d1615daac"},
+    {"name": "s181",   "path": "test_preds/test_s181_last.parquet",   "weight": 1.5, "sha256": "53d1778d52a57ef3307e86c6183303ea2538aeffdb694a10db68a0b0366737bb"},
+    {"name": "s187w",  "path": "test_preds/test_s187w_last.parquet",  "weight": 1.0, "sha256": "b5d216280f80df02735446e19ed588358ccc49d0710c2a7e8b4288bddd2decd4"},
+    {"name": "s200w",  "path": "test_preds/test_s200w_last.parquet",  "weight": 1.0, "sha256": "ea084b787ee8e5da060db9650e807ea7dc131ea81c57b989540aaedce2075350"},
+    {"name": "s170",   "path": "test_preds/test_s170_last.parquet",   "weight": 1.0, "sha256": "401a4cc9a2656199d1e816414915fe36051e916308f43044516f5e7e0fc44a68"}
+  ],
+  "block_G": [
+    {"name": "s147",  "path": "test_preds/test_s147_last.parquet",  "weight": 1.0, "sha256": "8155ca9ab6b107e0b129f15bb4f840673e083461495fbc9d32347cb39fa37e32"},
+    {"name": "s148",  "path": "test_preds/test_s148_last.parquet",  "weight": 1.0, "sha256": "6a39472f47b2836ac886ca0d80081887dbbaa01fe091971a1d214178f661bb15"},
+    {"name": "s186w", "path": "test_preds/test_s186w_last.parquet", "weight": 1.0, "sha256": "4b8c39e7bcf4e6b721645543bd7c7ca770bcef02589535cfcc0cf3b5272c0e7a"},
+    {"name": "s197w", "path": "test_preds/test_s197w_last.parquet", "weight": 1.0, "sha256": "55c0ba510e42511fe11a411ec351e68726cd291b77d5bfb87aa880c48df9f00d"}
+  ]
+}
